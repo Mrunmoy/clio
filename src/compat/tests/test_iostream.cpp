@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -138,7 +139,9 @@ log::logger* g_death_logger = nullptr;
 
 TEST_F(IostreamTest, TerminateHookRecordsBeforeChaining)
 {
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    // "threadsafe" re-executes the test binary, which fails under user-mode emulation
+    // (qemu-aarch64: the host kernel cannot exec the target binary). "fast" only forks.
+    GTEST_FLAG_SET(death_test_style, std::getenv("CLIO_EMULATED") ? "fast" : "threadsafe");
     EXPECT_DEATH(
         {
             g_death_logger = &lg;

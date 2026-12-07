@@ -1,0 +1,10 @@
+# ThreadSanitizer suppressions for host-tsan (CMakePresets.json sets TSAN_OPTIONS).
+#
+# Flight recorder, policy overwrite_oldest: when producers lap the region, a producer may
+# overwrite bytes of a record that a slower producer is still writing. This is the documented
+# design (docs/FLIGHT_RECORDER.md): the overwritten record's header is invalidated first and
+# its CRC can no longer match, so decoders exclude it. The concurrent plain byte writes are
+# nevertheless a data race in the C++ memory model; see docs/KNOWN_LIMITATIONS.md.
+race:clio::flight_recorder::recorder::write
+race:clio::flight_recorder::recorder::reserve
+race:clio::flight_recorder::detail::st32

@@ -13,7 +13,7 @@ if(TARGET clio::log)
         PUBLIC_DEPS clio::distributed clio::log)
 endif()
 
-if(CLIO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+if(CLIO_BUILD_TESTS AND CLIO_CAN_RUN_TESTS)
     clio_add_test(clio_distributed_tests
         SOURCES tests/test_ids.cpp tests/test_w3c_conformance.cpp tests/test_tracestate.cpp
                 tests/test_propagation.cpp tests/test_clock_order.cpp

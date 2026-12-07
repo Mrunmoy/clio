@@ -1,0 +1,26 @@
+{
+  "comment": "Normative and informative references. 'auto' entries are fetched by tools/fetch_specifications.py into specs/downloads/ (gitignored; never commit them). 'manual' entries need a sign-in, licence acceptance or purchase and must be obtained by the reader. Pinned entries (RFCs, which never change) must match tools/specifications.lock.json; living documents record the hash observed at fetch time.",
+  "specifications": [
+    {"id": "rfc5424", "title": "RFC 5424 The Syslog Protocol", "url": "https://www.rfc-editor.org/rfc/rfc5424.txt", "kind": "auto", "pin": true, "used_by": ["syslog"]},
+    {"id": "rfc5425", "title": "RFC 5425 TLS Transport Mapping for Syslog", "url": "https://www.rfc-editor.org/rfc/rfc5425.txt", "kind": "auto", "pin": true, "used_by": ["syslog", "adapters"]},
+    {"id": "rfc5426", "title": "RFC 5426 Transmission of Syslog Messages over UDP", "url": "https://www.rfc-editor.org/rfc/rfc5426.txt", "kind": "auto", "pin": true, "used_by": ["syslog", "adapters"]},
+    {"id": "rfc6587", "title": "RFC 6587 Transmission of Syslog Messages over TCP", "url": "https://www.rfc-editor.org/rfc/rfc6587.txt", "kind": "auto", "pin": true, "used_by": ["syslog", "adapters"]},
+    {"id": "rfc3164", "title": "RFC 3164 The BSD syslog Protocol (informational, legacy interop)", "url": "https://www.rfc-editor.org/rfc/rfc3164.txt", "kind": "auto", "pin": true, "used_by": ["compat"]},
+    {"id": "rfc3339", "title": "RFC 3339 Date and Time on the Internet: Timestamps", "url": "https://www.rfc-editor.org/rfc/rfc3339.txt", "kind": "auto", "pin": true, "used_by": ["syslog"]},
+    {"id": "rfc1952", "title": "RFC 1952 GZIP (CRC-32 definition used by the frame check)", "url": "https://www.rfc-editor.org/rfc/rfc1952.txt", "kind": "auto", "pin": true, "used_by": ["core"]},
+    {"id": "w3c-trace-context", "title": "W3C Trace Context (Recommendation)", "url": "https://www.w3.org/TR/trace-context/", "kind": "auto", "pin": false, "used_by": ["distributed"]},
+    {"id": "otlp-logs-proto", "title": "OpenTelemetry protocol: logs.proto", "url": "https://raw.githubusercontent.com/open-telemetry/opentelemetry-proto/main/opentelemetry/proto/logs/v1/logs.proto", "kind": "auto", "pin": false, "used_by": ["host_tools"]},
+    {"id": "otlp-trace-proto", "title": "OpenTelemetry protocol: trace.proto", "url": "https://raw.githubusercontent.com/open-telemetry/opentelemetry-proto/main/opentelemetry/proto/trace/v1/trace.proto", "kind": "auto", "pin": false, "used_by": ["host_tools", "distributed"]},
+    {"id": "otlp-metrics-proto", "title": "OpenTelemetry protocol: metrics.proto", "url": "https://raw.githubusercontent.com/open-telemetry/opentelemetry-proto/main/opentelemetry/proto/metrics/v1/metrics.proto", "kind": "auto", "pin": false, "used_by": ["host_tools", "metrics"]},
+    {"id": "perfetto-trace-packet", "title": "Perfetto trace_packet.proto", "url": "https://raw.githubusercontent.com/google/perfetto/main/protos/perfetto/trace/trace_packet.proto", "kind": "auto", "pin": false, "used_by": ["host_tools", "trace"]},
+    {"id": "ctf-1.8.3", "title": "Common Trace Format 1.8.3", "url": "https://diamon.org/ctf/v1.8.3/", "kind": "auto", "pin": false, "used_by": ["host_tools"]},
+    {"id": "dwarf5", "title": "DWARF Debugging Information Format Version 5", "url": "https://dwarfstd.org/doc/DWARF5.pdf", "kind": "auto", "pin": false, "used_by": ["host_tools", "crash"]},
+    {"id": "arm-semihosting", "title": "Arm Semihosting specification", "url": "https://raw.githubusercontent.com/ARM-software/abi-aa/main/semihosting/semihosting.rst", "kind": "auto", "pin": false, "used_by": ["tests"]},
+    {"id": "posix-syslog", "title": "POSIX.1-2017 closelog(), openlog(), setlogmask(), syslog()", "url": "https://pubs.opengroup.org/onlinepubs/9699919799/functions/closelog.html", "kind": "auto", "pin": false, "used_by": ["compat"]},
+    {"id": "armv7m-arm", "title": "ARMv7-M Architecture Reference Manual (DDI 0403)", "url": "https://developer.arm.com/documentation/ddi0403/latest/", "kind": "manual", "blocker": "Download is behind Arm's documentation portal and licence acceptance; fetch manually.", "used_by": ["crash"]},
+    {"id": "armv6m-arm", "title": "ARMv6-M Architecture Reference Manual (DDI 0419)", "url": "https://developer.arm.com/documentation/ddi0419/latest/", "kind": "manual", "blocker": "Download is behind Arm's documentation portal and licence acceptance; fetch manually.", "used_by": ["crash"]},
+    {"id": "armv7ar-arm", "title": "ARMv7-A/R Architecture Reference Manual (DDI 0406)", "url": "https://developer.arm.com/documentation/ddi0406/latest/", "kind": "manual", "blocker": "Requires an Arm account to download; fetch manually.", "used_by": ["crash"]},
+    {"id": "cmsdk-uart", "title": "Cortex-M System Design Kit TRM (DDI 0479), APB UART", "url": "https://developer.arm.com/documentation/ddi0479/latest/", "kind": "manual", "blocker": "Arm documentation portal; fetch manually. Used only by the QEMU examples.", "used_by": ["examples"]},
+    {"id": "cobs", "title": "Cheshire and Baker, Consistent Overhead Byte Stuffing, IEEE/ACM ToN 1999", "url": "https://doi.org/10.1109/90.769765", "kind": "manual", "blocker": "Publisher paywall; the algorithm is fully specified in docs/EVENT_FORMAT.md.", "used_by": ["core"]}
+  ]
+}

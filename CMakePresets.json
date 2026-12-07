@@ -1,0 +1,329 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 25,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "base",
+            "displayName": "base",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "CLIO_BUILD_TESTS": "ON"
+            },
+            "hidden": true
+        },
+        {
+            "name": "host-debug",
+            "displayName": "Host Debug (GCC, tests)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
+        },
+        {
+            "name": "host-release",
+            "displayName": "Host Release",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            }
+        },
+        {
+            "name": "host-sanitizers",
+            "displayName": "Host ASan + UBSan",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "CLIO_ENABLE_SANITIZERS": "ON"
+            }
+        },
+        {
+            "name": "host-tsan",
+            "displayName": "Host ThreadSanitizer",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "CLIO_ENABLE_TSAN": "ON"
+            }
+        },
+        {
+            "name": "host-clang",
+            "displayName": "Host Clang Debug",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++"
+            }
+        },
+        {
+            "name": "host-coverage",
+            "displayName": "Host coverage (GCC)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "CLIO_ENABLE_COVERAGE": "ON"
+            }
+        },
+        {
+            "name": "host-fuzz",
+            "displayName": "libFuzzer targets (Clang)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CLIO_BUILD_TESTS": "OFF",
+                "CLIO_BUILD_EXAMPLES": "OFF",
+                "CLIO_ENABLE_LIBFUZZER": "ON"
+            }
+        },
+        {
+            "name": "aarch64-linux",
+            "displayName": "Linux AArch64 (tests under qemu-aarch64)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "CLIO_BUILD_EXAMPLES": "OFF"
+            },
+            "toolchainFile": "${sourceDir}/cmake/toolchains/aarch64-linux-gnu.cmake"
+        },
+        {
+            "name": "arm-cortex-m0plus",
+            "displayName": "Cortex-M0PLUS library build (arm-none-eabi)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "MinSizeRel",
+                "CLIO_BUILD_TESTS": "OFF",
+                "CLIO_BUILD_EXAMPLES": "OFF"
+            },
+            "toolchainFile": "${sourceDir}/cmake/toolchains/arm-cortex-m0plus.cmake"
+        },
+        {
+            "name": "arm-cortex-m3",
+            "displayName": "Cortex-M3 library build (arm-none-eabi)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "MinSizeRel",
+                "CLIO_BUILD_TESTS": "OFF",
+                "CLIO_BUILD_EXAMPLES": "OFF"
+            },
+            "toolchainFile": "${sourceDir}/cmake/toolchains/arm-cortex-m3.cmake"
+        },
+        {
+            "name": "arm-cortex-m4",
+            "displayName": "Cortex-M4 library build (arm-none-eabi)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "MinSizeRel",
+                "CLIO_BUILD_TESTS": "OFF",
+                "CLIO_BUILD_EXAMPLES": "OFF"
+            },
+            "toolchainFile": "${sourceDir}/cmake/toolchains/arm-cortex-m4.cmake"
+        },
+        {
+            "name": "arm-cortex-m7",
+            "displayName": "Cortex-M7 library build (arm-none-eabi)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "MinSizeRel",
+                "CLIO_BUILD_TESTS": "OFF",
+                "CLIO_BUILD_EXAMPLES": "OFF"
+            },
+            "toolchainFile": "${sourceDir}/cmake/toolchains/arm-cortex-m7.cmake"
+        },
+        {
+            "name": "arm-cortex-a9",
+            "displayName": "Cortex-A9 library build (arm-none-eabi)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "MinSizeRel",
+                "CLIO_BUILD_TESTS": "OFF",
+                "CLIO_BUILD_EXAMPLES": "OFF"
+            },
+            "toolchainFile": "${sourceDir}/cmake/toolchains/arm-cortex-a9.cmake"
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "host-debug",
+            "configurePreset": "host-debug"
+        },
+        {
+            "name": "host-release",
+            "configurePreset": "host-release"
+        },
+        {
+            "name": "host-sanitizers",
+            "configurePreset": "host-sanitizers"
+        },
+        {
+            "name": "host-tsan",
+            "configurePreset": "host-tsan"
+        },
+        {
+            "name": "host-clang",
+            "configurePreset": "host-clang"
+        },
+        {
+            "name": "host-coverage",
+            "configurePreset": "host-coverage"
+        },
+        {
+            "name": "host-fuzz",
+            "configurePreset": "host-fuzz"
+        },
+        {
+            "name": "aarch64-linux",
+            "configurePreset": "aarch64-linux"
+        },
+        {
+            "name": "arm-cortex-m0plus",
+            "configurePreset": "arm-cortex-m0plus"
+        },
+        {
+            "name": "arm-cortex-m3",
+            "configurePreset": "arm-cortex-m3"
+        },
+        {
+            "name": "arm-cortex-m4",
+            "configurePreset": "arm-cortex-m4"
+        },
+        {
+            "name": "arm-cortex-m7",
+            "configurePreset": "arm-cortex-m7"
+        },
+        {
+            "name": "arm-cortex-a9",
+            "configurePreset": "arm-cortex-a9"
+        }
+    ],
+    "testPresets": [
+        {
+            "name": "host-debug",
+            "configurePreset": "host-debug",
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "timeout": 600
+            }
+        },
+        {
+            "name": "host-release",
+            "configurePreset": "host-release",
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "timeout": 600
+            }
+        },
+        {
+            "name": "host-sanitizers",
+            "configurePreset": "host-sanitizers",
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "timeout": 600
+            },
+            "filter": {
+                "exclude": {
+                    "label": "elimination"
+                }
+            }
+        },
+        {
+            "name": "host-tsan",
+            "configurePreset": "host-tsan",
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "timeout": 600
+            },
+            "filter": {
+                "exclude": {
+                    "label": "elimination"
+                }
+            },
+            "environment": {
+                "TSAN_OPTIONS": "suppressions=${sourceDir}/tests/tsan.supp halt_on_error=1"
+            }
+        },
+        {
+            "name": "host-clang",
+            "configurePreset": "host-clang",
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "timeout": 600
+            },
+            "filter": {
+                "exclude": {
+                    "label": "elimination"
+                }
+            }
+        },
+        {
+            "name": "host-coverage",
+            "configurePreset": "host-coverage",
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "timeout": 600
+            },
+            "filter": {
+                "exclude": {
+                    "label": "elimination"
+                }
+            }
+        },
+        {
+            "name": "host-fuzz",
+            "configurePreset": "host-fuzz",
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "timeout": 600
+            },
+            "filter": {
+                "include": {
+                    "label": "fuzz"
+                }
+            }
+        },
+        {
+            "name": "aarch64-linux",
+            "configurePreset": "aarch64-linux",
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "timeout": 600
+            },
+            "filter": {
+                "exclude": {
+                    "label": "elimination"
+                }
+            }
+        }
+    ]
+}

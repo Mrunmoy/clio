@@ -13,7 +13,7 @@ if(TARGET clio::log)
         PUBLIC_DEPS clio::metrics clio::log)
 endif()
 
-if(CLIO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+if(CLIO_BUILD_TESTS AND CLIO_CAN_RUN_TESTS)
     clio_add_test(clio_metrics_tests
         SOURCES tests/test_registry.cpp tests/test_metrics_property.cpp
                 tests/test_metrics_macros.cpp tests/test_metrics_disabled.cpp

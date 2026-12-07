@@ -1,0 +1,109 @@
+# Engineering journal
+
+Running handover log for the Clio engineering mission. Newest entry last. Anyone (human or agent)
+picking up the work should read "Current state" and "Next steps" first, then the latest entries.
+
+## Ground rules (from the mission brief and the owner)
+
+- Work only on branch `claude/project-thread-bbe7qk`. Push validated commits there regularly.
+  Never force-push, never merge to `main`, never create tags or releases.
+- Never commit the Elysium archive, any restricted reference document, or anything under
+  `specs/downloads/` (third-party specifications; gitignored).
+- Do not modify other repositories (Elysium, Charon, Iris). They are references only.
+- Emulation (QEMU) is not hardware testing; say which one a result comes from.
+- Report limits honestly: what was run, for how long, and what was not done.
+
+## Where things are
+
+| Area | Location |
+|---|---|
+| Normative wire format | docs/EVENT_FORMAT.md |
+| Library modules | src/<module>/ (core buffer log sinks trace metrics profile distributed flight_recorder crash journal syslog compat adapters) |
+| Build configuration, module registration, profiles | cmake/ClioConfigure.cmake, cmake/clio.cmake |
+| Presets (host, sanitizers, TSan, Clang, coverage, fuzz, AArch64, Cortex-M/A) | CMakePresets.json |
+| Build/test driver | tools/build.sh `<preset>...` or `--all` |
+| Host tools (Python, `clio` CLI) | host/clio_tools, tests under host/tests |
+| QEMU crash capture tests | tests/qemu/crash/run.sh |
+| QEMU acceptance firmware | examples/qemu_acceptance/run.sh |
+| Compile-time elimination test | tests/elimination/check.py (CTest `clio_elimination`), docs/ELIMINATION.md |
+| libFuzzer targets | fuzz/cpp, fuzz/CMakeLists.txt (preset host-fuzz); Python fuzzers in fuzz/host |
+| Integrity soak | tools/soak/soak.cpp (target `clio_soak`) |
+| Specification manifest and fetcher | tools/specifications.json, tools/fetch_specifications.py |
+
+Toolchains available in the cloud container: GCC 13, Clang, arm-none-eabi-gcc,
+aarch64-linux-gnu-g++, qemu-system-arm, qemu-aarch64, Python 3.13, rsyslogd.
+
+## Current state (2026-12-07)
+
+Done and pushed:
+- Core, wire format v1, MPSC ring, logger, per-module compile-time configuration, profiles.
+- All workstream modules integrated; 363 CTest tests pass on host-debug (GCC) and host-clang;
+  206 host-tool pytest tests pass.
+- QEMU (emulated, not hardware) fault capture on Cortex-M3/M4/M7: 9/9.
+- QEMU acceptance demo: full and release-silent builds pass, loss accounting reconciles.
+- Compile-time elimination proven: disabled builds generate code identical to an
+  uninstrumented baseline on GCC/Clang -O0/-O2 and arm-none-eabi -O0/-Os.
+
+In this commit (2026-12-07 evening, Sydney time):
+- Build matrix results: host-sanitizers (ASan+UBSan) 362/362 after a test fix; host-clang
+  362/362; aarch64-linux under qemu-aarch64 361/361 after a test fix; host-tsan 363/363 with a
+  documented suppression (see findings); Cortex-M0+/M3/M4/M7/A9 library builds compile.
+- Five new libFuzzer targets (wire, syslog, W3C trace context, flight-recorder region,
+  journal mount) plus the existing crash parser; smoke runs pass.
+- Integrity soak runner; spec fetcher (16 documents fetched, 5 manual with reasons).
+
+## Findings log
+
+1. `discard_args` took `const&`; GCC -O0 then treated locals as address-taken and changed the
+   code of disabled builds. Fixed (by-value). Found by the elimination test.
+2. UBSan aborted the POSIX SIGSEGV capture test on the deliberate null store before the
+   signal. Test function marked `no_sanitize("undefined")`.
+3. gtest "threadsafe" death tests re-exec the binary, which fails under qemu-aarch64.
+   Emulated test runs set `CLIO_EMULATED=1` and use the "fast" style.
+4. GCC refuses `atomic_thread_fence` under TSan (-Werror=tsan) in the profiler seqlock.
+   `-Wno-tsan` in TSan builds; TSan does not model fences, so the seqlock is not verified by
+   TSan.
+5. Flight recorder, policy overwrite_oldest: producers that lap the region overwrite bytes a
+   slower producer is still writing. Integrity holds by design (header invalidated, CRC
+   excludes the record), but it is a formal C++ data race. Suppressed in tests/tsan.supp;
+   must be listed in KNOWN_LIMITATIONS. Possible fix: per-record generation check before
+   payload copy, or byte-wise relaxed atomics in the copy.
+6. libFuzzer wire harness assumed sub-header records round-trip; `unframe_record` rejects
+   records shorter than the header by design. Harness corrected.
+
+## Open items / next steps
+
+1. Long fuzz campaigns (per target, e.g. 10-30 min each) and record exec counts.
+2. Soak: run `clio_soak --ops 100000000` (and a timed run) in Release; record results here.
+3. CI workflows (ci.yml, scheduled.yml, release.yml patterned on Charon, least privilege,
+   no publishing), tools/*.sh (test, validate, format, fuzz, benchmark, soak, package, release),
+   ClioInstall.cmake + `find_package(clio)` consumer test, flake.nix.
+4. Docs: README, ARCHITECTURE, CONFIGURATION, capability matrix, KNOWN_LIMITATIONS, BUFFERING,
+   provenance (Elysium-derived code), SPECIFICATIONS; EVENT_FORMAT clarifications listed below.
+5. Known gaps to report or fix: ARMv6-M atomics (`__atomic_*` calls on M0+ in core sync/logger;
+   trace/metrics need CAS), journal sequence wrap, nano.specs + iostream link failure,
+   device-side dictionary lookup only with alloc placement, no Cortex-A9 QEMU crash test,
+   no hardware validation.
+6. EVENT_FORMAT clarifications pending: trace level 0 and metric/profile level 2; loss/session
+   use WARNING/NOTICE and module 0; loss counter 9 = undelivered; text bridge event_id; crash
+   kind-8 payload is `B` holding CLCR; placeholder escape `{{ }}`; no stream id in header;
+   counters are cumulative.
+7. Centralise config macros: CLIO_TRACE_MAX_DEPTH, CLIO_TRACE_MAX_CORES,
+   CLIO_METRICS_MAX_BUCKETS, CLIO_METRICS_MAX_LABELS, CLIO_TRACESTATE_MAX_BYTES,
+   CLIO_FLIGHT_RECORDER_CS_ONLY.
+8. Final engineering report to the owner (mission brief section 54).
+
+## Entries
+
+### 2026-12-07 (UTC morning)
+- Repo was empty at start (brief said it had a README). Elysium public repo not reachable;
+  used the supplied archive (sha256 9838483f79e126d6ab46b8493e0491a79f3989610e70e9d6c42e808bff50710d),
+  never committed.
+- Built core and logging; four parallel agents built the workstreams in one tree (worktree
+  isolation was not permitted in this environment); one agent hit a rate limit and its QEMU
+  crash firmware was finished by hand.
+- Owner approved pushing to `claude/project-thread-bbe7qk`.
+
+### 2026-12-07 08:30 UTC
+- Added elimination test, fuzz targets, presets, tools/build.sh, soak runner, spec fetcher,
+  matrix fixes (findings 1-6). Started this journal at the owner's request.

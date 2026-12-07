@@ -5,7 +5,7 @@ clio_add_module(clio_trace ALIAS clio::trace
     SOURCES tracer.cpp hooks.cpp
     PUBLIC_DEPS clio::log clio::core)
 
-if(CLIO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+if(CLIO_BUILD_TESTS AND CLIO_CAN_RUN_TESTS)
     clio_add_test(clio_trace_tests
         SOURCES tests/test_trace.cpp tests/test_hooks.cpp tests/test_trace_disabled.cpp
                 tests/test_trace_property.cpp

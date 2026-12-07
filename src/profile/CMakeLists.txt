@@ -20,7 +20,7 @@ if(CLIO_BUILD_HOSTED)
         PUBLIC_DEPS clio::profile)
 endif()
 
-if(CLIO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+if(CLIO_BUILD_TESTS AND CLIO_CAN_RUN_TESTS)
     clio_add_test(clio_profile_tests
         SOURCES tests/test_profiler.cpp tests/test_profile_property.cpp
                 tests/test_profile_macros.cpp tests/test_profile_disabled.cpp
