@@ -141,7 +141,7 @@ result run_child(Fault fault)
 
 // A deliberate SIGSEGV. UBSan would report the null store and abort first, which is not
 // the fault under test, so the check is turned off for this function only.
-[[gnu::noinline, gnu::no_sanitize("undefined")]] void null_write()
+[[gnu::noinline]] __attribute__((no_sanitize("undefined"))) void null_write()
 {
     *static_cast<volatile int*>(nullptr) = 1;
 }

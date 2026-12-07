@@ -49,6 +49,12 @@ if(CLIO_ENABLE_TSAN AND NOT CMAKE_CROSSCOMPILING)
     endif()
     add_link_options(-fsanitize=thread)
 endif()
+if(CLIO_ENABLE_LIBFUZZER AND NOT CMAKE_CROSSCOMPILING)
+    # Instrument the libraries under test for coverage feedback and sanitizers; the fuzzer
+    # targets add -fsanitize=fuzzer (with the libFuzzer main) themselves.
+    add_compile_options(-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize=vptr)
+    add_link_options(-fsanitize=fuzzer-no-link,address,undefined)
+endif()
 if(CLIO_ENABLE_COVERAGE AND NOT CMAKE_CROSSCOMPILING)
     add_compile_options(--coverage)
     add_link_options(--coverage)

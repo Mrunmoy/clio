@@ -134,3 +134,13 @@ In this commit (2026-12-07 evening, Sydney time):
   25,000 records from main + SysTick (609 interrupt records landed while main was producing),
   24,588 emitted, 412 dropped (ring full), 24,588 delivered and verified, 0 failures, PASS.
   Image checked free of LDREX/STREX.
+
+### 2026-12-07 ~09:05 UTC
+- Finding 7: the first 10-minute fuzz runs were nearly worthless. Only the harness files were
+  instrumented (coverage 11-13 edges for journal and flight region, ~300M execs). The fuzz
+  preset now instruments all libraries (-fsanitize=fuzzer-no-link,address,undefined), and the
+  journal and flight-recorder harnesses gained a structured mode (byte 0 = 0xA5): build a
+  valid journal/region from the input, apply byte edits, then recover. Coverage after 500k runs:
+  journal 237, flight region 400, wire 180, syslog 233. Campaign rerun started.
+- CI run 47782416786: everything green except host-clang (Clang rejects [[gnu::no_sanitize]];
+  switched to __attribute__((no_sanitize))).
