@@ -168,7 +168,7 @@ In this commit (2026-12-07 evening, Sydney time):
   (6015/6567). Lowest: adapters 70.5% (socket error paths), crash 83.9% (target code not built
   on host). Table in TESTING.md.
 
-### 2026-12-07 ~09:35 UTC
+### 2026-12-07 ~09:16 UTC
 - libFuzzer campaigns, 600 s per target, 2 in parallel, fully instrumented build, ASan+UBSan:
   journal_mount 4.8M execs (cov 237), flight_region 17.4M (401), w3c 141M (249),
   syslog 124M (377), crash_parse 15.1M (487), wire 39.9M (182). No crashes, leaks or UB.

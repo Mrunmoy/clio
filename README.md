@@ -85,7 +85,7 @@ for targets `arm-none-eabi-gcc`, `qemu-system-arm`, `aarch64-linux-gnu-g++` and 
 | Configuration and elimination | [CONFIGURATION](docs/CONFIGURATION.md), [ELIMINATION](docs/ELIMINATION.md) |
 | Features | [SINKS](docs/SINKS.md), [SYSLOG](docs/SYSLOG.md), [COMPATIBILITY](docs/COMPATIBILITY.md), [TRACING](docs/TRACING.md), [METRICS](docs/METRICS.md), [PROFILING](docs/PROFILING.md), [DISTRIBUTED](docs/DISTRIBUTED.md), [FLIGHT_RECORDER](docs/FLIGHT_RECORDER.md), [CRASH_CAPTURE](docs/CRASH_CAPTURE.md), [JOURNAL](docs/JOURNAL.md) |
 | Host tools | [HOST_TOOLS](docs/HOST_TOOLS.md) |
-| Quality | [TESTING](docs/TESTING.md), [CAPABILITIES](docs/CAPABILITIES.md), [KNOWN_LIMITATIONS](docs/KNOWN_LIMITATIONS.md) |
+| Quality | [TESTING](docs/TESTING.md), [CAPABILITIES](docs/CAPABILITIES.md), [KNOWN_LIMITATIONS](docs/KNOWN_LIMITATIONS.md), [ENGINEERING_REPORT](docs/ENGINEERING_REPORT.md) |
 | References | [SPECIFICATIONS](docs/SPECIFICATIONS.md), [PROVENANCE](docs/PROVENANCE.md) |
 | Development log and handover | [ENGINEERING_JOURNAL](docs/ENGINEERING_JOURNAL.md) |
 
