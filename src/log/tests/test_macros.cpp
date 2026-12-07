@@ -192,3 +192,19 @@ TEST(Macros, CompileTimeQuery)
     static_assert(CLIO_LOG_ENABLED(network, ERROR));
     SUCCEED();
 }
+
+TEST_F(MacroTest, RuntimeSamplingSkipsArgumentEvaluation)
+{
+#if CLIO_ENABLE && CLIO_ENABLE_RUNTIME_FILTERING
+    ASSERT_EQ(flt.set_module_sample(CLIO_MOD_IDX_storage, 3), status::ok);
+    for (int i = 0; i < 6; ++i)
+    {
+        CLIO_INFO("sampled {}", side_effect());
+    }
+    EXPECT_EQ(g_evaluations, 2);
+    EXPECT_EQ(drain(), 2U);
+#else
+    GTEST_SKIP() << "runtime filtering compiled out";
+#endif
+}
+

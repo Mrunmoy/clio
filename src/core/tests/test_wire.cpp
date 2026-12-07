@@ -195,3 +195,87 @@ TEST(Wire, FrameDetectsCorruption)
     EXPECT_EQ(wire::unframe_record({frame, n - 1}, out, sizeof out, st), 0U);
     EXPECT_EQ(st, status::corrupt);
 }
+
+TEST(Wire, ParseRecordRejectsInvalidLevel)
+{
+    std::uint8_t buf[16]{};
+    wire::writer w(buf, sizeof buf);
+    wire::write_header(w, wire::header{wire::kind::log, 0, CLIO_LEVEL_EMERGENCY, 0, 1, 0, 1, 1});
+    wire::parsed_record p{};
+    EXPECT_EQ(wire::parse_record({buf, sizeof buf}, p), status::ok);
+
+    buf[2] = CLIO_LEVEL_OFF; // 9 > CLIO_LEVEL_EMERGENCY (8)
+    EXPECT_EQ(wire::parse_record({buf, sizeof buf}, p), status::corrupt);
+
+    buf[2] = 0xFF;
+    EXPECT_EQ(wire::parse_record({buf, sizeof buf}, p), status::corrupt);
+}
+
+TEST(Wire, ReadArgRejectsInvalidBoolean)
+{
+    const std::uint8_t valid0[2] = {static_cast<std::uint8_t>(wire::tag::boolean), 0};
+    const std::uint8_t valid1[2] = {static_cast<std::uint8_t>(wire::tag::boolean), 1};
+    const std::uint8_t bad2[2] = {static_cast<std::uint8_t>(wire::tag::boolean), 2};
+    const std::uint8_t badff[2] = {static_cast<std::uint8_t>(wire::tag::boolean), 0xFF};
+
+    wire::arg_value a{};
+    wire::reader r0(valid0, sizeof valid0);
+    ASSERT_EQ(wire::read_arg(r0, a), status::ok);
+    EXPECT_EQ(a.u, 0U);
+
+    wire::reader r1(valid1, sizeof valid1);
+    ASSERT_EQ(wire::read_arg(r1, a), status::ok);
+    EXPECT_EQ(a.u, 1U);
+
+    wire::reader r2(bad2, sizeof bad2);
+    EXPECT_EQ(wire::read_arg(r2, a), status::corrupt);
+
+    wire::reader rff(badff, sizeof badff);
+    EXPECT_EQ(wire::read_arg(rff, a), status::corrupt);
+}
+
+TEST(Wire, PatchU16OverflowAndBoundsSafe)
+{
+    std::uint8_t buf[4] = {0xAA, 0xBB, 0xCC, 0xDD};
+    wire::writer w(buf, sizeof buf);
+    w.patch_u16(static_cast<std::size_t>(-1), 0x1234);
+    w.patch_u16(3, 0x1234);
+    w.patch_u16(4, 0x1234);
+    EXPECT_EQ(buf[0], 0xAA);
+    EXPECT_EQ(buf[1], 0xBB);
+    EXPECT_EQ(buf[2], 0xCC);
+    EXPECT_EQ(buf[3], 0xDD);
+
+    w.patch_u16(2, 0x1234);
+    EXPECT_EQ(buf[2], 0x34);
+    EXPECT_EQ(buf[3], 0x12);
+
+    std::uint8_t tiny[1] = {0xEE};
+    wire::writer wt(tiny, sizeof tiny);
+    wt.patch_u16(0, 0x5678);
+    EXPECT_EQ(tiny[0], 0xEE);
+}
+
+TEST(Wire, UnframeRecordReturnsNoSpaceWhenDstTooSmall)
+{
+    std::uint8_t rec[32];
+    wire::writer w(rec, sizeof rec);
+    wire::write_header(w, wire::header{wire::kind::text, 0, 2, 0, 1, 0, 2, 3});
+    std::uint8_t frame[64];
+    const std::size_t n = wire::frame_record({rec, w.size()}, frame, sizeof frame);
+    ASSERT_GT(n, 0U);
+
+    std::uint8_t small[19]{}; // record (16) + crc (4) = 20 bytes needed
+    status st = status::ok;
+    EXPECT_EQ(wire::unframe_record({frame, n - 1}, small, sizeof small, st), 0U);
+    EXPECT_EQ(st, status::no_space);
+
+    EXPECT_EQ(wire::unframe_record({frame, n - 1}, small, 0, st), 0U);
+    EXPECT_EQ(st, status::no_space);
+
+    // Exact size (20 bytes) succeeds.
+    std::uint8_t exact[20]{};
+    EXPECT_EQ(wire::unframe_record({frame, n - 1}, exact, sizeof exact, st), w.size());
+    EXPECT_EQ(st, status::ok);
+}
+

@@ -153,7 +153,7 @@ public:
     // Patches a previously written u16 (used for body_len).
     constexpr void patch_u16(std::size_t at, std::uint16_t v) noexcept
     {
-        if (at + 1 < m_cap)
+        if (m_cap >= 2 && at <= m_cap - 2)
         {
             m_dst[at] = static_cast<std::uint8_t>(v);
             m_dst[at + 1] = static_cast<std::uint8_t>(v >> 8U);

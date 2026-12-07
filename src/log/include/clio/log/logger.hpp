@@ -30,17 +30,21 @@ struct logger_stats
     std::uint32_t truncated = 0; // emitted with shortened arguments
 };
 
-// Runtime thresholds. Only instrumentation compiled in can be enabled here.
+// Runtime thresholds and optional 1-in-N sampling. Only instrumentation compiled in can be
+// enabled here.
 class filter
 {
 public:
     static constexpr std::uint8_t k_inherit = 0xFF;
+    static constexpr std::uint32_t k_sample_inherit = 0;
 
-    constexpr filter() noexcept
+    filter() noexcept
     {
-        for (auto& m : m_module)
+        for (std::size_t i = 0; i <= CLIO_MAX_MODULES; ++i)
         {
-            m.store(k_inherit, std::memory_order_relaxed);
+            m_module[i].store(k_inherit, std::memory_order_relaxed);
+            m_module_sample[i].store(k_sample_inherit, std::memory_order_relaxed);
+            m_module_counter[i].store(0, std::memory_order_relaxed);
         }
     }
 
@@ -67,6 +71,35 @@ public:
         m_module[index].store(k_inherit, std::memory_order_relaxed);
         return status::ok;
     }
+
+    // Optional 1-in-N runtime sampling. every_n <= 1 admits every record that passes the level
+    // threshold; every_n > 1 admits 1 out of every N passing records.
+    void set_global_sample(std::uint32_t every_n) noexcept
+    {
+        m_global_sample.store(every_n == 0U ? 1U : every_n, std::memory_order_relaxed);
+        m_global_counter.store(0, std::memory_order_relaxed);
+    }
+    status set_module_sample(std::uint16_t index, std::uint32_t every_n) noexcept
+    {
+        if (index > CLIO_MAX_MODULES)
+        {
+            return status::invalid_argument;
+        }
+        m_module_sample[index].store(every_n == 0U ? 1U : every_n, std::memory_order_relaxed);
+        m_module_counter[index].store(0, std::memory_order_relaxed);
+        return status::ok;
+    }
+    status clear_module_sample(std::uint16_t index) noexcept
+    {
+        if (index > CLIO_MAX_MODULES)
+        {
+            return status::invalid_argument;
+        }
+        m_module_sample[index].store(k_sample_inherit, std::memory_order_relaxed);
+        m_module_counter[index].store(0, std::memory_order_relaxed);
+        return status::ok;
+    }
+
     [[nodiscard]] bool admits(std::uint16_t index, std::uint8_t lvl) const noexcept
     {
         std::uint8_t t = index <= CLIO_MAX_MODULES
@@ -76,17 +109,44 @@ public:
         {
             t = m_global.load(std::memory_order_relaxed);
         }
-        return lvl >= t;
+        if (lvl < t)
+        {
+            return false;
+        }
+        std::uint32_t rate = index <= CLIO_MAX_MODULES
+                                 ? m_module_sample[index].load(std::memory_order_relaxed)
+                                 : k_sample_inherit;
+        if (rate != k_sample_inherit)
+        {
+            if (rate <= 1U)
+            {
+                return true;
+            }
+            return (m_module_counter[index].fetch_add(1U, std::memory_order_relaxed) % rate) == 0U;
+        }
+        rate = m_global_sample.load(std::memory_order_relaxed);
+        if (rate <= 1U)
+        {
+            return true;
+        }
+        return (m_global_counter.fetch_add(1U, std::memory_order_relaxed) % rate) == 0U;
     }
 
 private:
     std::atomic<std::uint8_t> m_global{0};
     std::atomic<std::uint8_t> m_module[CLIO_MAX_MODULES + 1];
+    std::atomic<std::uint32_t> m_global_sample{1};
+    mutable std::atomic<std::uint32_t> m_global_counter{0};
+    std::atomic<std::uint32_t> m_module_sample[CLIO_MAX_MODULES + 1];
+    mutable std::atomic<std::uint32_t> m_module_counter[CLIO_MAX_MODULES + 1];
 };
 
 class logger
 {
 public:
+    static_assert(CLIO_MAX_EVENT_SIZE >= 32 && CLIO_MAX_EVENT_SIZE <= 65551,
+                  "CLIO_MAX_EVENT_SIZE must be in [32, 65551]");
+
     logger() noexcept = default;
     logger(const logger&) = delete;
     logger& operator=(const logger&) = delete;
@@ -103,7 +163,7 @@ public:
     // Severity at or above which a record may use the ring's priority reserve.
     void set_priority_level(level l) noexcept
     {
-        m_priority_level = static_cast<std::uint8_t>(l);
+        m_priority_level.store(static_cast<std::uint8_t>(l), std::memory_order_relaxed);
     }
 
     [[nodiscard]] std::uint32_t next_sequence() noexcept
@@ -130,7 +190,8 @@ public:
         wire::write_optional(w, h, o);
         std::uint8_t argc = 0;
         bool truncated = false;
-        (encode_one(w, args, argc, truncated), ...);
+        [[maybe_unused]] bool full = false;
+        (encode_one(w, args, argc, truncated, full), ...);
         return publish(buf, w.size(), argc, truncated);
     }
 
@@ -151,12 +212,37 @@ public:
         fill_optional(h, o);
         wire::write_header(w, h);
         wire::write_optional(w, h, o);
-        const std::size_t room = w.remaining() > 3 ? w.remaining() - 3 : 0;
-        const bool cut = text.size() > room;
-        const std::size_t n = cut ? room : text.size();
+        constexpr auto uleb_size = [](std::size_t v) noexcept -> std::size_t {
+            std::size_t bytes = 1;
+            while (v >= 0x80U)
+            {
+                v >>= 7U;
+                ++bytes;
+            }
+            return bytes;
+        };
+        const std::size_t rem = w.remaining();
+        std::size_t room = 0;
+        if (rem >= 2)
+        {
+            const std::size_t max_overhead = 1U + uleb_size(rem - 2U);
+            room = rem > max_overhead ? rem - max_overhead : 0;
+            while (room < rem && (1U + uleb_size(room + 1U) + (room + 1U)) <= rem)
+            {
+                ++room;
+            }
+        }
+        const std::size_t src_len = text.data() != nullptr ? text.size() : 0;
+        const bool cut = src_len > room;
+        const std::size_t n = cut ? room : src_len;
         w.u8(static_cast<std::uint8_t>(wire::tag::str));
         w.uleb(n);
         w.raw(text.data(), n);
+        if (w.overflow())
+        {
+            saturating_increment(m_dropped);
+            return status::no_space;
+        }
         return publish(buf, w.size(), 1, cut);
     }
 
@@ -165,6 +251,11 @@ public:
     status emit_raw(wire::header h, const void* payload, std::size_t len,
                     std::uint8_t argc) noexcept
     {
+        if (len != 0 && payload == nullptr)
+        {
+            saturating_increment(m_dropped);
+            return status::invalid_argument;
+        }
         std::uint8_t buf[CLIO_MAX_EVENT_SIZE];
         wire::writer w(buf, sizeof buf);
         h.sequence = next_sequence();
@@ -238,7 +329,7 @@ private:
         buf[3] = argc;
         buf[6] = static_cast<std::uint8_t>(body);
         buf[7] = static_cast<std::uint8_t>(body >> 8U);
-        const bool high = buf[2] >= m_priority_level;
+        const bool high = buf[2] >= m_priority_level.load(std::memory_order_relaxed);
         buffer::reservation r = m_ring->reserve(static_cast<std::uint32_t>(size), high);
         if (!r)
         {
@@ -260,12 +351,17 @@ private:
         return status::ok;
     }
 
-    // Encodes one argument if it fits completely; otherwise marks truncation and stops.
+    // Encodes one argument if it fits completely; otherwise marks truncation and stops adding
+    // further arguments. Shortening a string/bytes argument sets `truncated` without setting
+    // `full`, so subsequent arguments that still fit are preserved.
     template <class T>
-    static void encode_one(wire::writer& w, const T& v, std::uint8_t& argc, bool& truncated) noexcept
+    static void encode_one(wire::writer& w, const T& v, std::uint8_t& argc, bool& truncated,
+                           bool& full) noexcept
     {
-        if (truncated)
+        if (full || argc == 255U)
         {
+            truncated = true;
+            full = true;
             return;
         }
         std::uint8_t tmp[CLIO_MAX_STRING_ARG + 16];
@@ -275,6 +371,7 @@ private:
         if (a.size() > w.remaining() || a.overflow())
         {
             truncated = true;
+            full = true;
             return;
         }
         w.raw(tmp, a.size());
@@ -344,7 +441,7 @@ private:
         }
         else if constexpr (std::is_same_v<U, std::string_view>)
         {
-            encode_string(w, v.data(), v.size(), cut);
+            encode_string(w, v.data() != nullptr ? v.data() : "", v.size(), cut);
         }
         else if constexpr (std::is_array_v<U>)
         {
@@ -371,7 +468,7 @@ private:
         }
         else if constexpr (std::is_same_v<U, bytes_arg>)
         {
-            std::size_t n = v.size;
+            std::size_t n = v.data != nullptr ? v.size : 0;
             if (n > CLIO_MAX_STRING_ARG)
             {
                 n = CLIO_MAX_STRING_ARG;
@@ -391,7 +488,7 @@ private:
     buffer::mpsc_ring* m_ring = nullptr;
     const clock_source* m_clock = nullptr;
     const context_source* m_context = nullptr;
-    std::uint8_t m_priority_level = CLIO_LEVEL_ERROR;
+    std::atomic<std::uint8_t> m_priority_level{CLIO_LEVEL_ERROR};
     std::atomic<std::uint32_t> m_sequence{0};
     std::atomic<std::uint32_t> m_emitted{0};
     std::atomic<std::uint32_t> m_dropped{0};
@@ -419,7 +516,7 @@ void count_no_logger() noexcept;
 [[nodiscard]] inline bool admit([[maybe_unused]] std::uint16_t module_index,
                                 [[maybe_unused]] std::uint8_t lvl) noexcept
 {
-#if CLIO_ENABLE_RUNTIME_FILTERING
+#if CLIO_ENABLE && CLIO_ENABLE_RUNTIME_FILTERING
     const filter* f = installed_filter();
     return f == nullptr || f->admits(module_index, lvl);
 #else
