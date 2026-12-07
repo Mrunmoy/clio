@@ -28,6 +28,7 @@ tools/specifications.json.
 | ARMv6-M Architecture Reference Manual (DDI 0419) | crash | manual: Download is behind Arm's documentation portal and licence acceptance; fetch manually. |
 | ARMv7-A/R Architecture Reference Manual (DDI 0406) | crash | manual: Requires an Arm account to download; fetch manually. |
 | Cortex-M System Design Kit TRM (DDI 0479), APB UART | examples | manual: Arm documentation portal; fetch manually. Used only by the QEMU examples. |
+| Arm Cortex-M7 Processor Technical Reference Manual (DDI 0489) | crash, core | manual: Download is behind Arm's documentation portal and licence acceptance; fetch manually. |
 | Cheshire and Baker, Consistent Overhead Byte Stuffing, IEEE/ACM ToN 1999 | core | manual: Publisher paywall; the algorithm is fully specified in docs/EVENT_FORMAT.md. |
 
 Clio's own normative formats: EVENT_FORMAT.md (records, framing, capture files, dictionary)

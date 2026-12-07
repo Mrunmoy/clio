@@ -61,8 +61,9 @@ to do about it. The engineering journal (ENGINEERING_JOURNAL.md) has the history
   fails with the Arm GNU toolchain used here; the iostream bridge needs full newlib.
 - **gtest death tests under user-mode emulation** must use the "fast" style; emulated test
   runs set `CLIO_EMULATED=1` for that.
-- **flake.nix** has not been evaluated (nixpkgs could not be fetched from the development
-  environment). CI uses Ubuntu packages.
+- **flake.nix** provides a reproducible Linux dev shell (`nix develop`) including cross toolchains,
+  QEMU, `clang-tools`, `babeltrace2`, and Python test dependencies. CI continues to use Ubuntu
+  runner packages.
 
 ## Conformance
 

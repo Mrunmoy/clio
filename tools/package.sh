@@ -3,12 +3,14 @@
 # Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 #
 # Builds Release, installs to a staging prefix, verifies find_package(clio) from a separate
-# consumer project, and writes dist/clio-<version>-<platform>.tar.gz plus a SHA256SUMS file.
-#   tools/package.sh [preset]   (default host-release)
+# consumer project, and writes dist/clio-<version>-<platform>.tar.gz plus dist/SHA256SUMS.txt.
+#   tools/package.sh [preset] [version]   (default preset: host-release, version: CMakeLists.txt)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 preset=${1:-host-release}
-version=$(sed -n 's/^    VERSION \([0-9.]*\)$/\1/p' CMakeLists.txt | head -1)
+default_version=$(sed -n 's/^    VERSION \([0-9.]*\)$/\1/p' CMakeLists.txt | head -1)
+version=${2:-$default_version}
+version=${version#v}
 stage=build/package/$preset/stage
 rm -rf "build/package/${preset:?}"
 bdir=build/package/$preset/build
@@ -26,5 +28,17 @@ fi
 mkdir -p dist
 name="clio-${version}-${preset}"
 tar -C "$stage" -czf "dist/${name}.tar.gz" --transform "s,^\.,${name}," .
-(cd dist && sha256sum "${name}.tar.gz" >> SHA256SUMS && sort -u -k2 SHA256SUMS -o SHA256SUMS)
+
+if [[ "$preset" == host-* ]] && [ -f host/pyproject.toml ] && python3 -m build --version >/dev/null 2>&1; then
+    python3 -m build --outdir dist host
+fi
+
+(
+    cd dist
+    shopt -s nullglob
+    files=(*.tar.gz *.whl)
+    if [ "${#files[@]}" -gt 0 ]; then
+        sha256sum "${files[@]}" | sort -k2 > SHA256SUMS.txt
+    fi
+)
 echo "dist/${name}.tar.gz"
