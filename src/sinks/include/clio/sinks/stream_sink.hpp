@@ -37,6 +37,11 @@
 namespace clio::sinks
 {
 
+// Sentinel returned by transport::write() to signal a non-retryable write error (e.g. a closed
+// or errored datagram socket) so stream_sink counts the failure without reporting bytes written
+// or wedging the queue.
+inline constexpr std::size_t k_transport_error = ~std::size_t{0};
+
 struct transport
 {
     std::size_t (*write)(void* ctx, const std::uint8_t* data, std::size_t len) noexcept = nullptr;

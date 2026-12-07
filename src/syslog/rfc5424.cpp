@@ -309,10 +309,14 @@ status format(const message& m, char* dst, std::size_t cap, std::size_t& len) no
     {
         return status::invalid_argument;
     }
+    if (m.sd_count != 0 && m.sd == nullptr)
+    {
+        return status::invalid_argument;
+    }
     for (std::size_t i = 0; i < m.sd_count; ++i)
     {
         const sd_element& e = m.sd[i];
-        if (!valid_sd_id(e.id))
+        if (!valid_sd_id(e.id) || (e.count != 0 && e.params == nullptr))
         {
             return status::invalid_argument;
         }

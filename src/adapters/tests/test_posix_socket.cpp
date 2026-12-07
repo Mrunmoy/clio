@@ -115,6 +115,26 @@ TEST(PosixUdp, SendsOneFramePerDatagram)
     EXPECT_EQ(udp.open("not-an-ip", port), status::invalid_argument);
 }
 
+TEST(PosixUdp, ClosedSocketReportsFailureWithoutWedgingOrCountingBytes)
+{
+    adapters::udp_socket udp; // m_fd < 0
+    std::uint8_t staging[2048];
+    sinks::stream_sink s;
+    sinks::stream_sink_config cfg;
+    cfg.datagram = true;
+    cfg.transport_notifies = false;
+    ASSERT_EQ(s.init(udp.transport(), staging, sizeof staging, cfg), status::ok);
+    Rig rig;
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        (void)rig.feed(s, i);
+    }
+    EXPECT_EQ(s.flush(), status::ok);
+    EXPECT_EQ(udp.stats().errors, 4U);
+    EXPECT_EQ(s.stats().failed, 4U);
+    EXPECT_EQ(s.stream_statistics().bytes_written, 0U);
+}
+
 TEST(PosixTcp, DeliversAcrossBackpressureDisconnectAndReconnect)
 {
     std::uint16_t port = 0;

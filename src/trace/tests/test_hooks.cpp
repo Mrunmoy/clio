@@ -150,3 +150,15 @@ TEST_F(HookTest, RuntimeDisabledHooksEmitNothingButTrackNesting)
     hk::isr_exit(5);
     EXPECT_TRUE(clio_test::drain(ring).empty());
 }
+
+TEST_F(HookTest, ResetClearsIsrNesting)
+{
+    hk::isr_enter(1);
+    g_core = 1;
+    hk::isr_enter(2);
+    EXPECT_EQ(hk::isr_nesting(0), 1U);
+    EXPECT_EQ(hk::isr_nesting(1), 1U);
+    trace::reset();
+    EXPECT_EQ(hk::isr_nesting(0), 0U);
+    EXPECT_EQ(hk::isr_nesting(1), 0U);
+}

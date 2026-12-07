@@ -29,6 +29,10 @@ public:
 
     void write(const char* data, std::size_t n, emit_fn emit, void* ctx) noexcept
     {
+        if (m_buf == nullptr || m_cap == 0)
+        {
+            return;
+        }
         for (std::size_t i = 0; i < n; ++i)
         {
             const char c = data[i];

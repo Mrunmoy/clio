@@ -316,6 +316,60 @@ TEST_F(StreamTest, DatagramModeWritesWholeFramesEvenAcrossWrap)
     EXPECT_EQ(got.size() + s.stats().dropped, 40U);
 }
 
+TEST_F(StreamTest, PolledTransportWithoutReadyRecoversFromBackpressure)
+{
+    fake_link link;
+    link.budget = 0; // simulate EAGAIN / ENOBUFS
+    std::uint8_t staging[1024];
+    stream_sink s;
+    stream_sink_config cfg;
+    cfg.datagram = true;
+    cfg.transport_notifies = false;
+    ASSERT_EQ(s.init(link.t(false), staging, sizeof staging, cfg), status::ok);
+    ASSERT_EQ(feed(s, 1), status::ok);
+    EXPECT_EQ(s.state(), link_state::waiting);
+    EXPECT_EQ(s.flush(), status::would_block);
+
+    // Without notify_writable() and with ready == nullptr, poll() must retry and deliver.
+    link.budget = 1u << 30;
+    EXPECT_EQ(s.flush(), status::ok);
+    EXPECT_EQ(s.state(), link_state::writable);
+    EXPECT_EQ(receive(link.wire), sent);
+}
+
+TEST_F(StreamTest, DatagramTransportErrorCountsFailedWithoutWedging)
+{
+    struct err_link
+    {
+        unsigned calls = 0;
+        std::vector<std::uint8_t> wire;
+        static std::size_t write(void* c, const std::uint8_t* d, std::size_t n) noexcept
+        {
+            auto* self = static_cast<err_link*>(c);
+            ++self->calls;
+            if (self->calls == 1)
+            {
+                return k_transport_error;
+            }
+            self->wire.insert(self->wire.end(), d, d + n);
+            return n;
+        }
+    } link;
+    std::uint8_t staging[1024];
+    stream_sink s;
+    stream_sink_config cfg;
+    cfg.datagram = true;
+    ASSERT_EQ(s.init({&err_link::write, nullptr, &link}, staging, sizeof staging, cfg), status::ok);
+    ASSERT_EQ(feed(s, 1), status::ok);
+    ASSERT_EQ(feed(s, 2), status::ok);
+    EXPECT_EQ(s.flush(), status::ok);
+    EXPECT_EQ(s.stats().failed, 1U);
+    EXPECT_EQ(s.stream_statistics().bytes_written, link.wire.size());
+    auto got = receive(link.wire);
+    ASSERT_EQ(got.size(), 1U);
+    EXPECT_EQ(got[0], sent[1]);
+}
+
 TEST(MemorySink, FramesReadBackAsCapture)
 {
     alignas(8) std::uint8_t mem[2048]{};

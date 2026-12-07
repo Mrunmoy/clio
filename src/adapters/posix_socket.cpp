@@ -83,20 +83,20 @@ std::size_t udp_socket::write(void* ctx, const std::uint8_t* data, std::size_t l
     if (self->m_fd < 0)
     {
         bump(self->m_stats.errors);
-        return len; // nothing to send to: the datagram is lost, not retried forever
+        return sinks::k_transport_error; // closed: datagram lost, count failure without wedging
     }
     const ssize_t n = ::send(self->m_fd, data, len, MSG_DONTWAIT | MSG_NOSIGNAL);
     if (n >= 0)
     {
-        return len;
+        return static_cast<std::size_t>(n);
     }
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)
     {
         bump(self->m_stats.would_block);
         return 0;
     }
-    bump(self->m_stats.errors); // e.g. ECONNREFUSED from an earlier ICMP error
-    return len;
+    bump(self->m_stats.errors); // e.g. ECONNREFUSED from an earlier ICMP error, EMSGSIZE
+    return sinks::k_transport_error;
 }
 
 tcp_socket::~tcp_socket()

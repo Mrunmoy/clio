@@ -29,7 +29,8 @@ class text_buffer
 public:
     constexpr text_buffer(char* dst, std::size_t cap) noexcept
         : m_dst(dst)
-        , m_cap(cap)
+        , m_cap(dst != nullptr ? cap : 0)
+        , m_orig_cap(dst != nullptr ? cap : 0)
     {
     }
 
@@ -64,7 +65,8 @@ public:
     }
     void release_tail(std::size_t n) noexcept
     {
-        m_cap += n;
+        const std::size_t avail = m_orig_cap - m_cap;
+        m_cap += n < avail ? n : avail;
     }
 
     [[nodiscard]] std::string_view view() const noexcept
@@ -87,6 +89,7 @@ public:
 private:
     char* m_dst;
     std::size_t m_cap;
+    std::size_t m_orig_cap;
     std::size_t m_len = 0;
     bool m_truncated = false;
 };

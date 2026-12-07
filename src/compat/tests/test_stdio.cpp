@@ -223,3 +223,55 @@ TEST_F(StdioTest, ConcurrentWritersNeverBlockOrLoseBytes)
     EXPECT_EQ(lg.stats().dropped, 0U);
     RecordProperty("fragments", std::to_string(stdio_statistics().fragments));
 }
+
+TEST_F(StdioTest, ReentrantWriteDoesNotRecurseInfinitely)
+{
+    static int reentries = 0;
+    static std::string raw;
+    reentries = 0;
+    raw.clear();
+
+    clock_source clk{[](void*) noexcept -> std::uint64_t
+                     {
+                         if (reentries < 2)
+                         {
+                             ++reentries;
+                             (void)stdio_write(1, "nested1\n", 8);
+                             (void)stdio_write(2, "nested2\n", 8);
+                         }
+                         return 1;
+                     },
+                     nullptr,
+                     clock_domain{1, clock_kind::monotonic, sync_state::unknown, 64, 0, 0}};
+    log::logger re_lg;
+    ASSERT_EQ(re_lg.init(ring, &clk), status::ok);
+    stdio_config c;
+    c.logger = &re_lg;
+    c.raw_write = [](void*, int, const char* b, int n) noexcept
+    {
+        raw.append(b, static_cast<std::size_t>(n));
+        return n;
+    };
+    stdio_configure(c);
+
+    EXPECT_EQ(w(1, "outer\n"), 6);
+    auto r = take();
+    ASSERT_EQ(r.size(), 1U);
+    EXPECT_EQ(r[0].text, "outer");
+    EXPECT_EQ(raw, "nested1\nnested2\n");
+    EXPECT_EQ(stdio_bypass_write(nullptr, "", 0), status::ok);
+}
+
+TEST_F(StdioTest, DefaultStderrFdFlushesAtErrorLevel)
+{
+    // Reset and use installed logger without calling stdio_configure() with custom config.
+    stdio_reset();
+    log::install(&lg);
+    EXPECT_EQ(w(2, "partial err"), 11);
+    stdio_flush();
+    log::install(nullptr);
+    auto r = take();
+    ASSERT_EQ(r.size(), 1U);
+    EXPECT_EQ(r[0].lvl, level::error);
+    EXPECT_EQ(r[0].text, "partial err");
+}

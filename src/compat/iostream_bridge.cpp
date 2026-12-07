@@ -39,6 +39,49 @@ std::terminate_handler g_previous_terminate = nullptr;
     }
     std::abort();
 }
+#if !defined(__NEWLIB__) && !defined(__PICOLIBC__)
+thread_local bool t_in_iostream_emit = false;
+struct reentrancy_guard
+{
+    bool reentered;
+    reentrancy_guard() noexcept
+        : reentered(t_in_iostream_emit)
+    {
+        if (!reentered)
+        {
+            t_in_iostream_emit = true;
+        }
+    }
+    ~reentrancy_guard()
+    {
+        if (!reentered)
+        {
+            t_in_iostream_emit = false;
+        }
+    }
+    reentrancy_guard(const reentrancy_guard&) = delete;
+    reentrancy_guard& operator=(const reentrancy_guard&) = delete;
+};
+#else
+std::atomic<bool> g_in_iostream_emit{false};
+struct reentrancy_guard
+{
+    bool reentered;
+    reentrancy_guard() noexcept
+        : reentered(g_in_iostream_emit.exchange(true, std::memory_order_acquire))
+    {
+    }
+    ~reentrancy_guard()
+    {
+        if (!reentered)
+        {
+            g_in_iostream_emit.store(false, std::memory_order_release);
+        }
+    }
+    reentrancy_guard(const reentrancy_guard&) = delete;
+    reentrancy_guard& operator=(const reentrancy_guard&) = delete;
+};
+#endif
 } // namespace
 
 log_streambuf::log_streambuf(char* buffer, std::size_t capacity, level lvl,
@@ -73,6 +116,12 @@ void log_streambuf::emit(void* ctx, std::string_view line, bool) noexcept
 
 void log_streambuf::put(const char* s, std::size_t n) noexcept
 {
+    const reentrancy_guard re;
+    if (re.reentered)
+    {
+        saturating_increment(m_dropped);
+        return;
+    }
     if (m_busy.exchange(true, std::memory_order_acquire))
     {
         std::string_view v(s, n);
@@ -105,6 +154,11 @@ void log_streambuf::put(const char* s, std::size_t n) noexcept
 
 void log_streambuf::emit_partial() noexcept
 {
+    const reentrancy_guard re;
+    if (re.reentered)
+    {
+        return;
+    }
     if (m_busy.exchange(true, std::memory_order_acquire))
     {
         return;

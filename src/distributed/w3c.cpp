@@ -271,7 +271,7 @@ bool tracestate::get(std::string_view k, std::string_view& v) const noexcept
 // Stores members in order, dropping members per 3.3.1.5 until the rest fits k_max_bytes:
 // members longer than k_long_member first (from the end), then from the end.
 status tracestate::store(const std::string_view* keys, const std::string_view* values,
-                         std::size_t n, bool& truncated) noexcept
+                         std::size_t n, bool& truncated, bool protect_first) noexcept
 {
     bool keep[k_max_members];
     std::size_t total = 0;
@@ -280,9 +280,10 @@ status tracestate::store(const std::string_view* keys, const std::string_view* v
         keep[i] = true;
         total += keys[i].size() + values[i].size();
     }
+    const std::size_t stop = protect_first ? 1U : 0U;
     for (std::size_t pass = 0; pass < 2 && total > k_max_bytes; ++pass)
     {
-        for (std::size_t j = n; j > 0 && total > k_max_bytes; --j)
+        for (std::size_t j = n; j > stop && total > k_max_bytes; --j)
         {
             const std::size_t i = j - 1;
             const std::size_t len = keys[i].size() + 1 + values[i].size();
@@ -424,7 +425,7 @@ status tracestate::set(std::string_view k, std::string_view v) noexcept
     }
     keys[0] = {nk, k.size()};
     values[0] = {nk + k.size(), v.size()};
-    const status st = store(keys, values, n, truncated);
+    const status st = store(keys, values, n, truncated, true);
     if (find({nk, k.size()}) == k_max_members)
     {
         return status::no_space;

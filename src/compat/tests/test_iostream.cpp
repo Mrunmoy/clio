@@ -151,3 +151,35 @@ TEST_F(IostreamTest, TerminateHookRecordsBeforeChaining)
         },
         "CRITICAL iostream: std::terminate called");
 }
+
+TEST_F(IostreamTest, ReentrantWriteDoesNotRecurseInfinitely)
+{
+    static std::ostream* os_ptr = nullptr;
+    static int reentries = 0;
+    reentries = 0;
+
+    clock_source clk{[](void*) noexcept -> std::uint64_t
+                     {
+                         if (reentries < 2 && os_ptr != nullptr)
+                         {
+                             ++reentries;
+                             os_ptr->write("reentrant\n", 10);
+                         }
+                         return 1;
+                     },
+                     nullptr,
+                     clock_domain{1, clock_kind::monotonic, sync_state::unknown, 64, 0, 0}};
+    log::logger re_lg;
+    ASSERT_EQ(re_lg.init(ring, &clk), status::ok);
+    char buf[64];
+    log_streambuf sb(buf, sizeof buf, level::info, &re_lg);
+    std::ostream os(&sb);
+    os_ptr = &os;
+    os << "outer\n";
+    os_ptr = nullptr;
+
+    auto got = take();
+    ASSERT_EQ(got.size(), 1U);
+    EXPECT_EQ(got[0].second, "outer");
+    EXPECT_GE(sb.dropped(), 1U);
+}

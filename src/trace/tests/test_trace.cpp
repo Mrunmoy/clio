@@ -234,6 +234,27 @@ TEST_F(TraceTest, ScopeClosesLeakedManualBegins)
     EXPECT_EQ(trace::stats().unmatched_end, 1U);
 }
 
+TEST_F(TraceTest, ScopeUnwindResetsOverflowAndAccountsUnmatched)
+{
+    {
+        CLIO_TRACE_SCOPE("outer");
+        for (int i = 0; i < CLIO_TRACE_MAX_DEPTH + 2; ++i)
+        {
+            CLIO_TRACE_BEGIN("leaked");
+        }
+        EXPECT_EQ(trace::stats().depth_overflow, 3U);
+    }
+    EXPECT_EQ(trace::open_depth(), 0U);
+    EXPECT_EQ(trace::stats().unmatched_end, static_cast<std::uint32_t>(CLIO_TRACE_MAX_DEPTH + 2));
+    // Subsequent spans must not be wedged in overflow state.
+    {
+        CLIO_TRACE_SCOPE("fresh");
+        EXPECT_EQ(trace::open_depth(), 1U);
+    }
+    EXPECT_EQ(trace::open_depth(), 0U);
+    EXPECT_EQ(trace::stats().depth_overflow, 3U);
+}
+
 TEST_F(TraceTest, DepthOverflowStartsNoSpanAndStaysBalanced)
 {
     struct rec

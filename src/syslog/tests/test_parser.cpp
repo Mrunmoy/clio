@@ -199,3 +199,19 @@ TEST(Rfc5424Parse, RandomMutationsNeverCrashAndAreDeterministic)
     }
     EXPECT_GT(accepted, 0U);
 }
+
+TEST(Rfc5424Parse, VersionWidenedToUint16AndOctetCountedNoOverflow)
+{
+    parsed_message pm;
+    EXPECT_EQ(parse("<14>257 - - - - - -", pm), status::unsupported);
+    EXPECT_EQ(pm.version, 257U);
+    EXPECT_EQ(parse("<14>999 - - - - - -", pm), status::unsupported);
+    EXPECT_EQ(pm.version, 999U);
+
+    std::string_view msg;
+    std::size_t consumed = 0;
+    EXPECT_EQ(parse_octet_counted("999999999999999999999999999999 <14>1 - - - - - -", msg,
+                                  consumed, ~std::size_t{0}),
+              status::corrupt);
+    EXPECT_EQ(consumed, 0U);
+}

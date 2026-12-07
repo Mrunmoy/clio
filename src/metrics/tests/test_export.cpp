@@ -170,3 +170,14 @@ TEST_F(ExportTest, PeriodicExporterHonoursInterval)
     EXPECT_EQ(r.exported, 1U);
     EXPECT_EQ(drain(ring).size(), 2U);
 }
+
+TEST_F(ExportTest, EncodePayloadRejectsExcessiveBucketCount)
+{
+    metric_snapshot s;
+    s.type = metric_type::histogram;
+    s.bucket_count = static_cast<std::uint8_t>(CLIO_METRICS_MAX_BUCKETS + 1);
+    std::uint8_t buf[256];
+    std::size_t len = 0;
+    std::uint8_t argc = 0;
+    EXPECT_EQ(encode_payload(s, buf, sizeof buf, len, argc), status::invalid_argument);
+}

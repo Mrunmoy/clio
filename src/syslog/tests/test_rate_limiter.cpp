@@ -113,3 +113,16 @@ TEST(TokenBucket, HugeElapsedSaturatesInsteadOfOverflowing)
     EXPECT_TRUE(tb.try_acquire());
     EXPECT_EQ(tb.available(), 2U);
 }
+
+TEST(TokenBucket, CounterBitsZeroTreatedAs64Bit)
+{
+    fake_clock fc;
+    fc.now = 1000;
+    clock_source c = fc.src(1000, 0);
+    token_bucket tb;
+    ASSERT_EQ(tb.init(&c, 10, 1), status::ok);
+    EXPECT_TRUE(tb.try_acquire());
+    EXPECT_FALSE(tb.try_acquire());
+    fc.now += 100; // 0.1 s -> 1 token
+    EXPECT_TRUE(tb.try_acquire());
+}

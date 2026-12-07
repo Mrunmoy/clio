@@ -93,8 +93,8 @@ void stream_sink::apply_events() noexcept
     else if (cur == link_state::waiting)
     {
         if (m_writable_event.exchange(false, std::memory_order_acq_rel) ||
-            (!m_cfg.transport_notifies && m_transport.ready != nullptr &&
-             m_transport.ready(m_transport.ctx)))
+            (!m_cfg.transport_notifies &&
+             (m_transport.ready == nullptr || m_transport.ready(m_transport.ctx))))
         {
             m_state.store(u8(link_state::writable), std::memory_order_relaxed);
         }
@@ -137,6 +137,25 @@ void stream_sink::pump() noexcept
         m_writable_event.store(false, std::memory_order_release);
         const std::size_t n = m_transport.write(m_transport.ctx, v.data, v.size);
         saturating_increment(m_write_calls);
+        if (n == k_transport_error)
+        {
+            count_failed();
+            if (m_need_delimiter)
+            {
+                m_state.store(u8(link_state::waiting), std::memory_order_relaxed);
+            }
+            else if (m_cfg.datagram)
+            {
+                // Drop the failed datagram so it does not wedge subsequent frames.
+                m_queue.advance(v.size);
+            }
+            else
+            {
+                saturating_increment(m_short_writes);
+                m_state.store(u8(link_state::waiting), std::memory_order_relaxed);
+            }
+            continue;
+        }
         const std::size_t taken = n < v.size ? n : v.size;
         saturating_increment(m_bytes_written, static_cast<std::uint32_t>(taken));
         if (m_need_delimiter)
