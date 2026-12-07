@@ -114,18 +114,19 @@ def to_chrome(cap: Capture, dictionary: Optional[Dictionary], *, domain: Optiona
             name = _name(e, dictionary, TRACE_OPS.get(op, f"op{op}"))
             pid, tid = track(e)
             vals = [a.value for a in rest]
-            if op == 1 and len(vals) >= 1:
+            jvals = [json_value(a) for a in rest]
+            if op == 1 and len(jvals) >= 1:
                 span = {"ph": "B", "name": name, "cat": "clio.span", "ts": ts, "pid": pid,
-                        "tid": tid, "args": {"span_id": vals[0],
-                                             "parent_span_id": vals[1] if len(vals) > 1 else None}}
-                open_spans[(sidx, pid, vals[0])] = (e, span)
-            elif op == 2 and len(vals) >= 1:
-                beg = open_spans.pop((sidx, pid, vals[0]), None)
+                        "tid": tid, "args": {"span_id": jvals[0],
+                                             "parent_span_id": jvals[1] if len(jvals) > 1 else None}}
+                open_spans[(sidx, pid, jvals[0])] = (e, span)
+            elif op == 2 and len(jvals) >= 1:
+                beg = open_spans.pop((sidx, pid, jvals[0]), None)
                 if beg is None:
                     orphans += 1
                     ev.append({"ph": "i", "s": "t", "name": f"{name} (span end without begin)",
                                "cat": "clio.span", "ts": ts, "pid": pid, "tid": tid,
-                               "args": {"span_id": vals[0], "clio.orphan_end": True}})
+                               "args": {"span_id": jvals[0], "clio.orphan_end": True}})
                 else:
                     be, span = beg
                     span = dict(span, ph="X", dur=max(0.0, ts - span["ts"]))
@@ -135,14 +136,14 @@ def to_chrome(cap: Capture, dictionary: Optional[Dictionary], *, domain: Optiona
                 ev.append({"ph": "i", "s": "t", "name": name, "cat": "clio.instant", "ts": ts,
                            "pid": pid, "tid": tid,
                            "args": _labelled(op, rest, d.fields if d else None)})
-            elif op == 4 and vals:
+            elif op == 4 and jvals:
                 ev.append({"ph": "C", "name": name, "cat": "clio.counter", "ts": ts, "pid": pid,
-                           "args": {"value": vals[0]}})
-            elif op in (5, 6) and vals:
+                           "args": {"value": jvals[0]}})
+            elif op in (5, 6) and rest and rest[0].char == "u":
                 key = ("async", vals[0])
                 if op == 5:
                     b = {"ph": "b", "name": name, "cat": "clio.async", "id2": {"local": hex(vals[0])},
-                         "ts": ts, "pid": pid, "tid": tid, "args": {"correlation_id": vals[0]}}
+                         "ts": ts, "pid": pid, "tid": tid, "args": {"correlation_id": jvals[0]}}
                     open_async[key] = b
                     ev.append(b)
                 else:
@@ -151,15 +152,15 @@ def to_chrome(cap: Capture, dictionary: Optional[Dictionary], *, domain: Optiona
                         orphans += 1
                         ev.append({"ph": "i", "s": "t", "name": f"{name} (async end without begin)",
                                    "cat": "clio.async", "ts": ts, "pid": pid, "tid": tid,
-                                   "args": {"correlation_id": vals[0], "clio.orphan_end": True}})
+                                   "args": {"correlation_id": jvals[0], "clio.orphan_end": True}})
                     else:
                         ev.append({"ph": "e", "name": b["name"], "cat": "clio.async",
                                    "id2": b["id2"], "ts": ts, "pid": b["pid"], "tid": b["tid"]})
-            elif op in (28, 29) and len(vals) >= 2:
-                key = (f"dma{vals[0]}", vals[1])
+            elif op in (28, 29) and len(jvals) >= 2:
+                key = (f"dma{jvals[0]}", jvals[1])
                 if op == 28:
-                    b = {"ph": "b", "name": f"DMA ch{vals[0]}", "cat": "clio.dma",
-                         "id2": {"local": f"dma{vals[0]}:{vals[1]}"}, "ts": ts, "pid": pid,
+                    b = {"ph": "b", "name": f"DMA ch{jvals[0]}", "cat": "clio.dma",
+                         "id2": {"local": f"dma{jvals[0]}:{jvals[1]}"}, "ts": ts, "pid": pid,
                          "tid": tid, "args": _labelled(op, rest)}
                     open_async[key] = b
                     ev.append(b)
@@ -167,46 +168,46 @@ def to_chrome(cap: Capture, dictionary: Optional[Dictionary], *, domain: Optiona
                     b = open_async.pop(key, None)
                     if b is None:
                         orphans += 1
-                        ev.append({"ph": "i", "s": "t", "name": f"DMA ch{vals[0]} complete "
+                        ev.append({"ph": "i", "s": "t", "name": f"DMA ch{jvals[0]} complete "
                                    "(without submit)", "cat": "clio.dma", "ts": ts, "pid": pid,
                                    "tid": tid, "args": _labelled(op, rest)})
                     else:
                         ev.append({"ph": "e", "name": b["name"], "cat": "clio.dma", "id2": b["id2"],
                                    "ts": ts, "pid": b["pid"], "tid": b["tid"],
                                    "args": _labelled(op, rest)})
-            elif op == 16 and vals:
+            elif op == 16 and jvals:
                 tids[(pid, SCHED_TID)] = f"core {pid} scheduler"
                 prev = open_tasks.pop((sidx, pid), None)
                 if prev is not None:
                     pe, ptask = prev
                     ev.append(_task_slice(tl, pe, ts, ptask, task_names, pid, complete=True,
                                           note="switched in over a running task without switch-out"))
-                open_tasks[(sidx, pid)] = (e, vals[0])
-            elif op == 17 and vals:
+                open_tasks[(sidx, pid)] = (e, jvals[0])
+            elif op == 17 and jvals:
                 prev = open_tasks.pop((sidx, pid), None)
-                if prev is not None and prev[1] == vals[0]:
-                    ev.append(_task_slice(tl, prev[0], ts, vals[0], task_names, pid, complete=True,
-                                          reason=vals[1] if len(vals) > 1 else None))
+                if prev is not None and prev[1] == jvals[0]:
+                    ev.append(_task_slice(tl, prev[0], ts, jvals[0], task_names, pid, complete=True,
+                                          reason=jvals[1] if len(jvals) > 1 else None))
                 else:
                     if prev is not None:
                         open_tasks[(sidx, pid)] = prev
                     orphans += 1
-                    ev.append({"ph": "i", "s": "t", "name": f"switch out task {vals[0]} "
+                    ev.append({"ph": "i", "s": "t", "name": f"switch out task {jvals[0]} "
                                "(no matching switch in)", "cat": "clio.sched", "ts": ts,
-                               "pid": pid, "tid": SCHED_TID, "args": {"task_id": vals[0]}})
-            elif op == 18 and len(vals) >= 2:
-                task_names[vals[0]] = str(vals[1])
-                tids[(pid, vals[0])] = str(vals[1])
-                ev.append({"ph": "i", "s": "t", "name": f"task create {vals[1]}", "cat": "clio.sched",
+                               "pid": pid, "tid": SCHED_TID, "args": {"task_id": jvals[0]}})
+            elif op == 18 and len(rest) >= 2 and rest[0].char == "u":
+                task_names[vals[0]] = str(jvals[1])
+                tids[(pid, vals[0])] = str(jvals[1])
+                ev.append({"ph": "i", "s": "t", "name": f"task create {jvals[1]}", "cat": "clio.sched",
                            "ts": ts, "pid": pid, "tid": tid, "args": _labelled(op, rest)})
-            elif op in (20, 21) and vals:
+            elif op in (20, 21) and rest and rest[0].char == "u":
                 irq_tid = IRQ_TID_BASE + vals[0]
                 tids[(pid, irq_tid)] = f"IRQ {vals[0]}"
                 key = (pid, vals[0])
                 if op == 20:
                     irq_depth[key] = irq_depth.get(key, 0) + 1
                     ev.append({"ph": "B", "name": f"IRQ {vals[0]}", "cat": "clio.irq", "ts": ts,
-                               "pid": pid, "tid": irq_tid, "args": {"irq": vals[0]}})
+                               "pid": pid, "tid": irq_tid, "args": {"irq": jvals[0]}})
                 elif irq_depth.get(key, 0) > 0:
                     irq_depth[key] -= 1
                     ev.append({"ph": "E", "ts": ts, "pid": pid, "tid": irq_tid, "cat": "clio.irq",
@@ -215,7 +216,7 @@ def to_chrome(cap: Capture, dictionary: Optional[Dictionary], *, domain: Optiona
                     orphans += 1
                     ev.append({"ph": "i", "s": "t", "name": f"IRQ {vals[0]} exit without enter",
                                "cat": "clio.irq", "ts": ts, "pid": pid, "tid": irq_tid,
-                               "args": {"irq": vals[0], "clio.orphan_end": True}})
+                               "args": {"irq": jvals[0], "clio.orphan_end": True}})
             else:
                 ev.append({"ph": "i", "s": "t", "name": f"{TRACE_OPS.get(op, f'op{op}')} {name}"
                            if name != TRACE_OPS.get(op) else name, "cat": "clio.trace",
@@ -232,7 +233,7 @@ def to_chrome(cap: Capture, dictionary: Optional[Dictionary], *, domain: Optiona
             if mtype in (1, 2, 3, 6) and len(r.args) >= 2:
                 pid, _ = track(e)
                 ev.append({"ph": "C", "name": _name(e, dictionary, "metric"), "cat": "clio.metric",
-                           "ts": ts, "pid": pid, "args": {"value": r.args[1].value}})
+                           "ts": ts, "pid": pid, "args": {"value": json_value(r.args[1])}})
 
     incomplete = 0
     for (sidx, pid, sid), (be, span) in open_spans.items():
@@ -403,11 +404,23 @@ def _ctf_value(t: str, v) -> bytes:
         s = v if isinstance(v, str) else str(v)
         return s.replace("\x00", "").encode("utf-8") + b"\x00"
     if t == "uint8_t":
-        return struct.pack("<B", int(v) & 0xFF)
+        try:
+            return struct.pack("<B", int(v) & 0xFF)
+        except (TypeError, ValueError) as exc:
+            raise ExportError(f"uint8_t value {v!r} is not an integer") from exc
     if t == "uint64_t":
-        return struct.pack("<Q", int(v) & 0xFFFFFFFFFFFFFFFF)
+        try:
+            return struct.pack("<Q", int(v) & 0xFFFFFFFFFFFFFFFF)
+        except (TypeError, ValueError) as exc:
+            raise ExportError(f"uint64_t value {v!r} is not an integer") from exc
     if t == "int64_t":
-        return struct.pack("<q", int(v))
+        try:
+            iv = int(v)
+        except (TypeError, ValueError) as exc:
+            raise ExportError(f"int64_t value {v!r} is not an integer") from exc
+        if iv < -(1 << 63) or iv >= (1 << 63):
+            raise ExportError(f"int64_t value {iv} out of range")
+        return struct.pack("<q", iv)
     raise ExportError(t)
 
 
@@ -441,6 +454,26 @@ def _ctf_event(e: Entry, dictionary, classes) -> Tuple[CtfClass, List[object]]:
     return classes["clio:other"], [r.kind_name, render(e, dictionary).text]
 
 
+def _count_span_problems(entries: List[Entry]) -> Tuple[int, int]:
+    """Count incomplete spans and orphan span ends in a timeline."""
+    open_spans: Dict[Tuple[int, int, object], bool] = {}
+    orphans = 0
+    for e in sorted(entries, key=lambda x: x.ticks):
+        r = e.record
+        if r.kind == KIND_TRACE and len(r.args) >= 2 and r.args[0].char == "u":
+            op = r.args[0].value
+            sid = json_value(r.args[1])
+            sidx = e.session.index if e.session else -1
+            pid = r.core if r.core is not None else 0
+            key = (sidx, pid, sid)
+            if op == 1:
+                open_spans[key] = True
+            elif op == 2:
+                if open_spans.pop(key, None) is None:
+                    orphans += 1
+    return len(open_spans), orphans
+
+
 def to_ctf(cap: Capture, dictionary: Optional[Dictionary], out_dir: str, *,
            domain: Optional[int] = None) -> dict:
     tl = build_timeline(cap, domain)
@@ -454,33 +487,43 @@ def to_ctf(cap: Capture, dictionary: Optional[Dictionary], out_dir: str, *,
         by_core.setdefault(e.record.core if e.record.core is not None else 0, []).append(e)
     counts = {}
     negative = 0
+    overflow_time = 0
     for core, entries in sorted(by_core.items()):
         entries = sorted(entries, key=lambda x: x.ticks)
         body = bytearray()
         n = 0
+        good = []
         for e in entries:
             if e.ticks < 0:
                 negative += 1
                 continue
+            if e.ticks >= (1 << 64):
+                overflow_time += 1
+                continue
             c, vals = _ctf_event(e, dictionary, classes)
             r = e.record
             body += struct.pack("<IQ", c.id, e.ticks)
-            body += struct.pack("<IIBHIB", r.sequence, r.context or 0, r.level, r.module,
-                                r.event_id, r.flags)
+            body += struct.pack("<IIBHIB", r.sequence & 0xFFFFFFFF, (r.context or 0) & 0xFFFFFFFF,
+                                r.level & 0xFF, r.module & 0xFFFF, r.event_id & 0xFFFFFFFF,
+                                r.flags & 0xFF)
             for (t, _), v in zip(c.fields, vals):
                 body += _ctf_value(t, v)
+            good.append(e)
             n += 1
-        good = [e for e in entries if e.ticks >= 0]
         tb = good[0].ticks if good else 0
         te = good[-1].ticks if good else 0
         header = struct.pack("<I", 0xC1FC1FC1) + trace_uuid.bytes + struct.pack("<I", 0)
         ctx_len = 8 * 4 + 4
         total_bits = (len(header) + ctx_len + len(body)) * 8
-        ctx = struct.pack("<QQQQI", tb, te, total_bits, total_bits, core)
+        ctx = struct.pack("<QQQQI", tb, te, total_bits, total_bits, core & 0xFFFFFFFF)
         with open(os.path.join(out_dir, f"stream_core{core}"), "wb") as f:
             f.write(header + ctx + body)
         counts[core] = n
+    incomplete, orphans = _count_span_problems(tl.entries)
     return {"events": sum(counts.values()), "per_core": counts, "time_base": tl.time_base,
             "skipped_records_without_timestamp": tl.skipped_untimestamped,
             "skipped_records_other_clock_domain": tl.skipped_other_domain,
-            "skipped_negative_time": negative}
+            "skipped_negative_time": negative,
+            "skipped_overflow_time": overflow_time,
+            "incomplete": incomplete,
+            "orphan_ends": orphans}

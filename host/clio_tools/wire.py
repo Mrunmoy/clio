@@ -426,6 +426,7 @@ class FrameDecoder:
         self._offset = 0  # stream offset of _buf[0]
         self._max_frame = max_frame
         self._overflow = False
+        self._overflow_len = 0
 
     def feed(self, data: bytes) -> Iterator[StreamItem]:
         start = 0
@@ -444,10 +445,12 @@ class FrameDecoder:
     def _append(self, chunk: bytes) -> None:
         if self._overflow:
             self._offset += len(chunk)
+            self._overflow_len += len(chunk)
             return
         self._buf += chunk
         if len(self._buf) > self._max_frame:
             self._overflow = True
+            self._overflow_len = len(self._buf)
             self._offset += len(self._buf)
             self._buf.clear()
 
@@ -458,6 +461,7 @@ class FrameDecoder:
         self._buf.clear()
         if self._overflow:
             self._overflow = False
+            self._overflow_len = 0
             self.stats.frames += 1
             self.stats.corrupted += 1
             self.stats.malformed += 1
@@ -479,13 +483,14 @@ class FrameDecoder:
     def finish(self) -> None:
         """Call at end of input: bytes after the last delimiter are an incomplete frame."""
         if self._buf or self._overflow:
-            self.stats.incomplete_tail += len(self._buf)
+            self.stats.incomplete_tail += self._overflow_len if self._overflow else len(self._buf)
             self._buf.clear()
             self._overflow = False
+            self._overflow_len = 0
 
     @property
     def pending(self) -> int:
-        return len(self._buf)
+        return self._overflow_len if self._overflow else len(self._buf)
 
 
 def iter_stream(data: bytes) -> Tuple[List[StreamItem], StreamStats, bool]:

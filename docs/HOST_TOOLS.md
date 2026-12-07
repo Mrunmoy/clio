@@ -55,12 +55,12 @@ Input is a `CLIOCAP1` capture or a raw framed stream (detected by the magic). Fr
 argument tag and length, ULEB128 <= 10 bytes and <= 2^64-1, bool 0/1); trailing bytes after the
 last argument are reported per record.
 
-- Log/text records: `{}` placeholders are substituted in order; `{{` / `}}` are literal braces
-  (the C++ fixture confirms the device stores the format string unchanged; the spec does not
-  define escaping). The argument type signature is compared with the dictionary first; on a
-  mismatch the raw arguments are shown with the mismatch instead of a misleading rendering.
-  A truncated record may carry a prefix of the signature; missing arguments render as
-  `<missing>` and are labelled.
+- Log/text records: `{}`, `{:x}`, `{:X}`, `{:#x}` and `{:#X}` placeholders are substituted in
+  order (matching `src/sinks/text_format.cpp`); `{{` / `}}` are literal braces (the C++ fixture
+  confirms the device stores the format string unchanged; the spec does not define escaping). The
+  argument type signature is compared with the dictionary first; on a mismatch the raw arguments
+  are shown with the mismatch instead of a misleading rendering. A truncated record may carry a
+  prefix of the signature; missing arguments render as `<missing>` and are labelled.
 - Events render as `name field=value ...`; trace, metric, profile, loss and session records are
   rendered with their per-spec argument names; unknown event ids are reported.
 - Session records: build id compared with the dictionary (and `--elf`); a mismatch is an error
@@ -75,7 +75,7 @@ last argument are reported per record.
   across rollovers (a backwards step of more than half the range); smaller backwards steps are
   reported as non-monotonic and never "corrected".
 
-## `clio crash input --elf fw.elf [--toolchain-prefix arm-none-eabi-]`
+## `clio crash input --elf fw.elf [--toolchain-prefix arm-none-eabi-] [--format text|json]`
 
 Input may be a file of binary crash records (`CLCR`, base layout shared with the crash module),
 a Clio capture carrying crash records as a `B` argument of a kind-8 record, or a text log with
@@ -94,6 +94,8 @@ matched as substrings, `\r\n` tolerated, an unterminated dump is still shown and
 - Stack snapshots: words that fall into executable `PT_LOAD` segments (odd values only on
   M-profile) are listed under **"Candidate return addresses from stack snapshot (unverified)"**.
   They are never presented as a call stack.
+- `--format json` emits machine-readable JSON (`{"crashes": [...], "errors": [...]}`) with parsed
+  metadata, registers, decoded fault status lines, symbolicated lookups, and stack candidates.
 - Errors: ELF architecture differs from the record's (`e_machine`), build id differs
   (`--allow-mismatch` to override), no symbolizer found, malformed/truncated/CRC-failing records.
 
@@ -157,6 +159,39 @@ is used. The spec does not say whether ring drops (counters 1, 2) are also count
 (3), so two bases are evaluated: logger (3, 5, 6, 7, 8) and ring (1, 2, 5, 6, 7, 8); the report
 states which matched, or that neither did. A saturated counter makes the reported loss a lower
 bound.
+
+## `clio flight <image> [--dict d.json] [--format text|json] [-o out] [--strict]`
+
+Parses and inspects a raw flight-recorder retained-RAM binary image (layout in
+`src/flight_recorder/`).
+
+- Dual-header A/B inspection: validates both 96-byte header copies (magic `CLFR`, version,
+  `copy_size`, capacity bounds, build-id length, policy, and CRC-32). If copy A is invalid and
+  copy B is valid, decodes from copy B and flags the header as repaired.
+- Control block: reports frozen state, freeze cause, trigger reason/sequence/code, in-flight
+  reservations, head offset, and saturating committed/dropped/failed-commit counters.
+- Record scan: scans every 4-byte offset of the data area, verifies nonce-seeded record CRCs,
+  distinguishes committed records from uncommitted (`reserved`/`aborted`) and corrupt headers,
+  sorts committed records oldest-first by 32-bit serial sequence number, and decodes Clio wire
+  payloads against `--dict`/`--dictionary` (falling back to hex for opaque payloads).
+- With `--strict`, exits `3` if the header required backup repair or if any uncommitted/corrupt
+  records were found.
+
+## `clio journal <image> --erase-size N [--program-size P] [--dict d.json] [--format text|json] [--export-capture out.cap]`
+
+Parses and inspects a raw persistent flash journal binary image (layout in `src/journal/`).
+
+- Block headers (`CLJB`): validates header version, size, `journal_id`, geometry (`erase_size`,
+  `program_size`), and CRC-32; classifies each erase block as `valid` (active chain or stale),
+  `erased`, `foreign`, or `corrupt`. If `--program-size` or `--journal-id` is omitted, it is
+  inferred from the newest valid block.
+- Record walk & torn-write detection: walks the active block chain oldest-to-newest, verifying
+  record headers (`CLJR`, journal-id-seeded header CRC), payload CRCs, and trailing commit markers
+  (`CLJC` + bitwise-inverted header CRC). Detects torn record headers, torn payloads/missing commit
+  markers, non-erased tails after clean boundaries, and sequence gaps.
+- `--export-capture out.cap`: writes a `CLIOCAP1` capture file containing COBS-framed committed
+  records in oldest-to-newest order (compatible with `clio decode`, `clio trace`, `clio analyse`).
+- With `--strict`, exits `3` if torn writes, sequence gaps, or corrupt blocks were detected.
 
 ## Testing and fuzzing
 
