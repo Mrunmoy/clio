@@ -9,7 +9,6 @@
 #include "clio/crash/posix.hpp"
 
 #include <gtest/gtest.h>
-#include <sched.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -18,6 +17,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <sched.h>
 #include <string>
 #include <thread>
 
@@ -301,6 +301,9 @@ TEST(CrashPosix, ConcurrentMultiThreadSignalsSerializedWithoutNestedCorruption)
 
 TEST(CrashPosix, SameThreadNestedSignalDeliveredWithSaNodefer)
 {
+#if defined(__SANITIZE_THREAD__)
+    GTEST_SKIP() << "TSan signal interceptor defers re-entrant raise() of the same signal";
+#endif
     void* shared =
         mmap(nullptr, k_retained, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     ASSERT_NE(shared, MAP_FAILED);
@@ -373,9 +376,9 @@ TEST(CrashPosix, NestedFaultDuringOpenSnapshotTlvPreservesNestedTlv)
     if (pid == 0)
     {
         const long page = sysconf(_SC_PAGESIZE);
-        auto* pages = static_cast<std::uint8_t*>(
-            mmap(nullptr, static_cast<std::size_t>(page * 2), PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        auto* pages = static_cast<std::uint8_t*>(mmap(nullptr, static_cast<std::size_t>(page * 2),
+                                                      PROT_READ | PROT_WRITE,
+                                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         if (pages == MAP_FAILED)
         {
             _exit(89);

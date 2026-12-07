@@ -15,8 +15,8 @@ TEST(Wire, HeaderRoundTrip)
 {
     std::uint8_t buf[64];
     wire::writer w(buf, sizeof buf);
-    wire::header h{wire::kind::log, wire::f_timestamp | wire::f_core, 4, 0, 0xBEEF, 10,
-                   0x12345678, 0xFFFFFFFE};
+    wire::header h{wire::kind::log, wire::f_timestamp | wire::f_core, 4, 0, 0xBEEF, 10, 0x12345678,
+                   0xFFFFFFFE};
     wire::optional_fields o{0x0102030405060708ULL, 3, 0, 7};
     wire::write_header(w, h);
     wire::write_optional(w, h, o);
@@ -53,8 +53,8 @@ TEST(Wire, RejectsTruncatedOptionalFields)
 
 TEST(Wire, UlebBoundaries)
 {
-    const std::uint64_t values[] = {0, 1, 127, 128, 16383, 16384, 0xFFFFFFFFULL,
-                                    0xFFFFFFFFFFFFFFFFULL};
+    const std::uint64_t values[] = {0,     1,     127,           128,
+                                    16383, 16384, 0xFFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL};
     for (auto v : values)
     {
         std::uint8_t buf[16];
@@ -278,4 +278,3 @@ TEST(Wire, UnframeRecordReturnsNoSpaceWhenDstTooSmall)
     EXPECT_EQ(wire::unframe_record({frame, n - 1}, exact, sizeof exact, st), w.size());
     EXPECT_EQ(st, status::ok);
 }
-

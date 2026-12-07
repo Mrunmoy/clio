@@ -207,4 +207,3 @@ TEST_F(MacroTest, RuntimeSamplingSkipsArgumentEvaluation)
     GTEST_SKIP() << "runtime filtering compiled out";
 #endif
 }
-

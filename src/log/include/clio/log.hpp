@@ -53,11 +53,12 @@
 #define CLIO_DETAIL_LOG_SEL_1(MOD, L, FMT, ...)                                                    \
     do                                                                                             \
     {                                                                                              \
-        if (::clio::log::detail::admit(CLIO_DETAIL_MOD_INDEX(MOD), L))                            \
+        if (::clio::log::detail::admit(CLIO_DETAIL_MOD_INDEX(MOD), L))                             \
         {                                                                                          \
-            using clio_desc_t_ = ::clio::detail::descriptor<                                       \
-                ::clio::wire::kind::log, #MOD, L, FMT, CLIO_DETAIL_FILE, __LINE__,                 \
-                decltype(::clio::detail::signature(__VA_ARGS__)), "">;                             \
+            using clio_desc_t_ =                                                                   \
+                ::clio::detail::descriptor<::clio::wire::kind::log, #MOD, L, FMT,                  \
+                                           CLIO_DETAIL_FILE, __LINE__,                             \
+                                           decltype(::clio::detail::signature(__VA_ARGS__)), "">;  \
             CLIO_DETAIL_DICT_ENTRY(clio_desc_t_);                                                  \
             ::clio::log::detail::emit(clio_desc_t_::meta __VA_OPT__(, ) __VA_ARGS__);              \
         }                                                                                          \
@@ -75,7 +76,7 @@
 #define CLIO_DETAIL_EVENT_SEL_1(MOD, NAME, ...)                                                    \
     do                                                                                             \
     {                                                                                              \
-        if (::clio::log::detail::admit(CLIO_DETAIL_MOD_INDEX(MOD), 2))                            \
+        if (::clio::log::detail::admit(CLIO_DETAIL_MOD_INDEX(MOD), 2))                             \
         {                                                                                          \
             using clio_desc_t_ = ::clio::detail::descriptor<                                       \
                 ::clio::wire::kind::event, #MOD, 2, #NAME, CLIO_DETAIL_FILE, __LINE__,             \

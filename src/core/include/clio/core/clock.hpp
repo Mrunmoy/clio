@@ -35,8 +35,8 @@ struct clock_domain
     std::uint8_t id = 0;
     clock_kind kind = clock_kind::raw_counter;
     sync_state sync = sync_state::unknown;
-    std::uint8_t counter_bits = 64;  // provider wraps at 2^counter_bits
-    std::uint64_t frequency_hz = 0;  // 0 = unknown
+    std::uint8_t counter_bits = 64;   // provider wraps at 2^counter_bits
+    std::uint64_t frequency_hz = 0;   // 0 = unknown
     std::uint32_t uncertainty_ns = 0; // 0xFFFFFFFF = unknown
 };
 

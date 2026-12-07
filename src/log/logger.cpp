@@ -23,7 +23,8 @@ status emit_session(logger& l, bytes_view build_id, std::uint64_t boot_id,
     }
     std::uint8_t buf[CLIO_MAX_EVENT_SIZE];
     wire::writer w(buf, sizeof buf);
-    auto put_u = [&](std::uint64_t v) {
+    auto put_u = [&](std::uint64_t v)
+    {
         w.u8(static_cast<std::uint8_t>(wire::tag::uint));
         w.uleb(v);
     };

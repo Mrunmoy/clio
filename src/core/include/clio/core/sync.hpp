@@ -31,8 +31,8 @@ inline void saturating_increment(std::atomic<std::uint32_t>& c, std::uint32_t by
     for (;;)
     {
         const std::uint32_t next = (cur > 0xFFFFFFFFU - by) ? 0xFFFFFFFFU : cur + by;
-        if (next == cur ||
-            c.compare_exchange_weak(cur, next, std::memory_order_relaxed, std::memory_order_relaxed))
+        if (next == cur || c.compare_exchange_weak(cur, next, std::memory_order_relaxed,
+                                                   std::memory_order_relaxed))
         {
             return;
         }

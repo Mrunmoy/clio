@@ -29,7 +29,7 @@ check() {
     local log="$out/${name}.log" rc ok=1
     set +e
     timeout 20 qemu-system-arm -M "$machine" -audio none -nographic -semihosting -kernel "$elf" \
-        -serial mon:stdio > "$log" 2>&1
+        -serial stdio -monitor none </dev/null > "$log" 2>&1
     rc=$?
     set -e
     [ "$rc" -eq 0 ] || ok=0

@@ -43,7 +43,7 @@ struct ring_stats
     std::uint32_t dropped_no_space = 0;
     std::uint32_t dropped_too_large = 0;
     std::uint32_t aborted = 0;
-    std::uint32_t abandoned = 0; // reservations discarded by recover_stalled()
+    std::uint32_t abandoned = 0;  // reservations discarded by recover_stalled()
     std::uint32_t high_water = 0; // maximum bytes in use
 };
 
@@ -70,7 +70,8 @@ struct lock_free_sync
         }
     }
 
-    static bool cas_state(std::uint32_t& word, std::uint32_t expected, std::uint32_t desired) noexcept
+    static bool cas_state(std::uint32_t& word, std::uint32_t expected,
+                          std::uint32_t desired) noexcept
     {
         std::atomic_ref<std::uint32_t> ref(word);
         return ref.compare_exchange_strong(expected, desired, std::memory_order_acq_rel,
@@ -185,7 +186,8 @@ public:
         const std::uint32_t limit = high_priority ? m_cap : m_cap - m_priority_reserve;
         std::uint32_t pad = 0;
         std::uint32_t pos = 0;
-        auto compute = [&](std::uint32_t h, std::uint32_t& next) noexcept {
+        auto compute = [&](std::uint32_t h, std::uint32_t& next) noexcept
+        {
             const std::uint32_t t = m_tail.load(std::memory_order_acquire);
             const std::uint32_t off = h & m_mask;
             pad = (off + need > m_cap) ? m_cap - off : 0U;
@@ -205,13 +207,12 @@ public:
         update_high_water(pos + pad + need);
         if (pad != 0)
         {
-            store_header((pos & m_mask), detail::k_committed | detail::k_pad |
-                                             ((pad - 4U) << detail::k_len_shift));
+            store_header((pos & m_mask),
+                         detail::k_committed | detail::k_pad | ((pad - 4U) << detail::k_len_shift));
         }
         const std::uint32_t slot_pos = pos + pad;
         const std::uint32_t off = slot_pos & m_mask;
-        const std::uint8_t gen =
-            static_cast<std::uint8_t>((slot_pos / m_cap) & detail::k_gen_mask);
+        const std::uint8_t gen = static_cast<std::uint8_t>((slot_pos / m_cap) & detail::k_gen_mask);
         const std::uint32_t gen_bits = static_cast<std::uint32_t>(gen) << detail::k_gen_shift;
         header_ref(off).store(detail::k_reserved | gen_bits | (len << detail::k_len_shift),
                               std::memory_order_relaxed);
@@ -227,8 +228,8 @@ public:
             return status::no_space;
         }
         std::uint32_t& word = header_word(r.offset);
-        const std::uint32_t gen_bits =
-            static_cast<std::uint32_t>(r.gen & detail::k_gen_mask) << detail::k_gen_shift;
+        const std::uint32_t gen_bits = static_cast<std::uint32_t>(r.gen & detail::k_gen_mask)
+                                       << detail::k_gen_shift;
         const std::uint32_t reserved =
             detail::k_reserved | gen_bits | (r.size << detail::k_len_shift);
         const std::uint32_t committed =
@@ -248,8 +249,8 @@ public:
             return;
         }
         std::uint32_t& word = header_word(r.offset);
-        const std::uint32_t gen_bits =
-            static_cast<std::uint32_t>(r.gen & detail::k_gen_mask) << detail::k_gen_shift;
+        const std::uint32_t gen_bits = static_cast<std::uint32_t>(r.gen & detail::k_gen_mask)
+                                       << detail::k_gen_shift;
         const std::uint32_t reserved =
             detail::k_reserved | gen_bits | (r.size << detail::k_len_shift);
         const std::uint32_t discarded =
@@ -371,8 +372,7 @@ public:
             m_corrupt = true;
             return false;
         }
-        const std::uint32_t discarded =
-            (hdr & ~detail::k_state_mask) | detail::k_discarded;
+        const std::uint32_t discarded = (hdr & ~detail::k_state_mask) | detail::k_discarded;
         if (ref.compare_exchange_strong(hdr, discarded, std::memory_order_acq_rel))
         {
             saturating_increment(m_abandoned);

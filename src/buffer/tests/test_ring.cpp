@@ -227,7 +227,8 @@ TEST(Ring, ConcurrentProducersIntegrityAndAccounting)
     std::atomic<std::uint32_t> attempted{0};
     std::atomic<std::uint32_t> rejected{0};
     std::atomic<int> done{0};
-    auto producer = [&](std::uint32_t id) {
+    auto producer = [&](std::uint32_t id)
+    {
         std::mt19937 rng(id + 7);
         for (std::uint32_t seq = 0; seq < k_per_producer; ++seq)
         {
@@ -463,4 +464,3 @@ TEST(Ring, RecoverAllHandlesEmptyStallWindowAndCorrupt)
     r.pop();
     EXPECT_TRUE(r.empty());
 }
-

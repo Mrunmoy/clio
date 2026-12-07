@@ -71,8 +71,7 @@ constexpr char sig_char() noexcept
     else if constexpr (std::is_same_v<U, const char*> || std::is_same_v<U, char*> ||
                        std::is_same_v<U, std::string_view> ||
                        (std::is_array_v<U> && std::is_same_v<std::remove_extent_t<U>, char>) ||
-                       (std::is_array_v<U> &&
-                        std::is_same_v<std::remove_extent_t<U>, const char>))
+                       (std::is_array_v<U> && std::is_same_v<std::remove_extent_t<U>, const char>))
     {
         return 's';
     }
@@ -124,8 +123,8 @@ struct descriptor
     using sig = sig_string<Sig>;
     static constexpr bool with_location = CLIO_ENABLE_SOURCE_LOCATION != 0;
     static constexpr std::size_t file_len = with_location ? File.size() : 0;
-    static constexpr std::size_t size = k_desc_fixed + Mod.size() + 1 + Text.size() + 1 +
-                                        file_len + 1 + sig::count + 1 + Fields.size() + 1;
+    static constexpr std::size_t size = k_desc_fixed + Mod.size() + 1 + Text.size() + 1 + file_len +
+                                        1 + sig::count + 1 + Fields.size() + 1;
 
     static constexpr std::uint32_t compute_id() noexcept
     {
@@ -150,15 +149,18 @@ struct descriptor
         std::array<std::uint8_t, size> b{};
         std::size_t p = 0;
         auto put8 = [&](std::uint32_t v) { b[p++] = static_cast<std::uint8_t>(v); };
-        auto put16 = [&](std::uint32_t v) {
+        auto put16 = [&](std::uint32_t v)
+        {
             put8(v & 0xFFU);
             put8((v >> 8U) & 0xFFU);
         };
-        auto put32 = [&](std::uint32_t v) {
+        auto put32 = [&](std::uint32_t v)
+        {
             put16(v & 0xFFFFU);
             put16(v >> 16U);
         };
-        auto puts = [&](const char* s, std::size_t n) {
+        auto puts = [&](const char* s, std::size_t n)
+        {
             for (std::size_t i = 0; i < n; ++i)
             {
                 put8(static_cast<std::uint8_t>(s[i]));
@@ -189,5 +191,5 @@ struct descriptor
 
 // Emits the dictionary entry for descriptor type D into the dictionary section.
 #define CLIO_DETAIL_DICT_ENTRY(D)                                                                  \
-    [[gnu::used, gnu::section(CLIO_DICT_SECTION)]] static constexpr auto clio_dict_entry_ =       \
+    [[gnu::used, gnu::section(CLIO_DICT_SECTION)]] static constexpr auto clio_dict_entry_ =        \
         D::make()

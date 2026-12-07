@@ -45,16 +45,16 @@ enum flags : std::uint8_t
 // Argument type tags (one byte precedes every argument value).
 enum class tag : std::uint8_t
 {
-    boolean = 0x01, // u8 0/1
-    uint = 0x02,    // ULEB128
-    sint = 0x03,    // zigzag ULEB128
-    f32 = 0x04,     // IEEE-754 binary32 LE
-    f64 = 0x05,     // IEEE-754 binary64 LE
-    str = 0x06,     // ULEB128 length + bytes (not NUL terminated)
-    bytes = 0x07,   // ULEB128 length + bytes
+    boolean = 0x01,     // u8 0/1
+    uint = 0x02,        // ULEB128
+    sint = 0x03,        // zigzag ULEB128
+    f32 = 0x04,         // IEEE-754 binary32 LE
+    f64 = 0x05,         // IEEE-754 binary64 LE
+    str = 0x06,         // ULEB128 length + bytes (not NUL terminated)
+    bytes = 0x07,       // ULEB128 length + bytes
     enumeration = 0x08, // zigzag ULEB128 of the underlying value
-    pointer = 0x09, // ULEB128 address (diagnostic only; never an identity)
-    character = 0x0A, // u8
+    pointer = 0x09,     // ULEB128 address (diagnostic only; never an identity)
+    character = 0x0A,   // u8
 };
 
 // Fixed 16-byte header.
@@ -226,8 +226,7 @@ struct arg_value
 [[nodiscard]] status read_arg(reader& r, arg_value& out) noexcept;
 
 // IEEE 802.3 CRC-32 (reflected, poly 0xEDB88320, init/xorout 0xFFFFFFFF), as zlib.crc32.
-[[nodiscard]] std::uint32_t crc32(const void* data, std::size_t n,
-                                  std::uint32_t crc = 0) noexcept;
+[[nodiscard]] std::uint32_t crc32(const void* data, std::size_t n, std::uint32_t crc = 0) noexcept;
 
 // Consistent Overhead Byte Stuffing. encode() output never contains 0x00; the caller appends the
 // 0x00 frame delimiter. Return 0 when the destination is too small.

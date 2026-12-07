@@ -102,9 +102,8 @@ public:
 
     [[nodiscard]] bool admits(std::uint16_t index, std::uint8_t lvl) const noexcept
     {
-        std::uint8_t t = index <= CLIO_MAX_MODULES
-                             ? m_module[index].load(std::memory_order_relaxed)
-                             : k_inherit;
+        std::uint8_t t =
+            index <= CLIO_MAX_MODULES ? m_module[index].load(std::memory_order_relaxed) : k_inherit;
         if (t == k_inherit)
         {
             t = m_global.load(std::memory_order_relaxed);
@@ -212,7 +211,8 @@ public:
         fill_optional(h, o);
         wire::write_header(w, h);
         wire::write_optional(w, h, o);
-        constexpr auto uleb_size = [](std::size_t v) noexcept -> std::size_t {
+        constexpr auto uleb_size = [](std::size_t v) noexcept -> std::size_t
+        {
             std::size_t bytes = 1;
             while (v >= 0x80U)
             {
@@ -325,7 +325,8 @@ private:
             return status::detached;
         }
         const auto body = static_cast<std::uint16_t>(size - wire::k_header_size);
-        buf[1] = static_cast<std::uint8_t>(buf[1] | (truncated ? std::uint8_t{wire::f_truncated} : std::uint8_t{0}));
+        buf[1] = static_cast<std::uint8_t>(
+            buf[1] | (truncated ? std::uint8_t{wire::f_truncated} : std::uint8_t{0}));
         buf[3] = argc;
         buf[6] = static_cast<std::uint8_t>(body);
         buf[7] = static_cast<std::uint8_t>(body >> 8U);

@@ -96,8 +96,7 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
               clio::status::ok);
 
     std::atomic<std::uint64_t> mono_clock{1U};
-    auto read_clock = [](void* p) noexcept -> std::uint64_t
-    {
+    auto read_clock = [](void* p) noexcept -> std::uint64_t {
         return static_cast<std::atomic<std::uint64_t>*>(p)->fetch_add(1U,
                                                                       std::memory_order_relaxed);
     };

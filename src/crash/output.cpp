@@ -6,6 +6,8 @@
 #include "clio/crash/decode.hpp"
 #include "clio/crash/record.hpp"
 
+#include <cstring>
+
 namespace clio::crash
 {
 
@@ -451,7 +453,8 @@ void flags_text(emitter& e, std::uint8_t f) noexcept
         e.ch(')');
     }
 }
-void walk_validated_registers(bytes_view record, std::uint16_t length, register_printer& rp) noexcept
+void walk_validated_registers(bytes_view record, std::uint16_t length,
+                              register_printer& rp) noexcept
 {
     const std::size_t end = static_cast<std::size_t>(length) - k_crc_size;
     std::size_t pos = k_header_size;
@@ -466,11 +469,12 @@ void walk_validated_registers(bytes_view record, std::uint16_t length, register_
             const std::uint8_t* v = record.data + pos;
             for (std::size_t i = 0; i + 9 <= len; i += 9)
             {
-                std::uint64_t val = 0;
-                for (unsigned b = 0; b < 8; ++b)
-                {
-                    val |= static_cast<std::uint64_t>(v[i + 1 + b]) << (8U * b);
-                }
+                std::uint32_t lo = 0;
+                std::uint32_t hi = 0;
+                std::memcpy(&lo, v + i + 1, sizeof(lo));
+                std::memcpy(&hi, v + i + 5, sizeof(hi));
+                const std::uint64_t val =
+                    static_cast<std::uint64_t>(lo) | (static_cast<std::uint64_t>(hi) << 32U);
                 rp.on_register(v[i], val);
             }
         }
@@ -494,10 +498,7 @@ void walk_validated_status(bytes_view record, std::uint16_t length, status_print
             for (std::size_t i = 0; i + 5 <= len; i += 5)
             {
                 std::uint32_t val = 0;
-                for (unsigned b = 0; b < 4; ++b)
-                {
-                    val |= static_cast<std::uint32_t>(v[i + 1 + b]) << (8U * b);
-                }
+                std::memcpy(&val, v + i + 1, sizeof(val));
                 sp.on_fault_status(v[i], val);
             }
         }

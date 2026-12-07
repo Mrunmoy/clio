@@ -113,7 +113,7 @@ def test_ctf_export_reads_in_babeltrace2(tmp_path, fw, clio, capture):
     rc, _, err = clio("trace", capture, "-d", d, "--format", "ctf", "-o", out)
     assert rc == 0, err
     assert sorted(p.name for p in out.iterdir()) == ["metadata", "stream_core0", "stream_core1"]
-    res = subprocess.run(["babeltrace2", str(out)], capture_output=True, text=True, timeout=60)
+    res = subprocess.run(["babeltrace2", "--clock-gmt", str(out)], capture_output=True, text=True, timeout=60)
     assert res.returncode == 0, res.stderr
     lines = res.stdout.splitlines()
     assert len(lines) == len(scenario().records) - 2  # session and untimestamped log skipped

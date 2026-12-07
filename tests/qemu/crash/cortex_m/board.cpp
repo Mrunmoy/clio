@@ -4,6 +4,7 @@
 // QEMU mps2-an385/an386/an500: CMSDK UART0, vector table and fault triggers.
 
 #include "board.hpp"
+
 #include "clio/crash/cortex_m.hpp"
 
 #include <cstdint>

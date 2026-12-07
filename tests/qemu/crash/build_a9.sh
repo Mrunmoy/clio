@@ -7,7 +7,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 fault="$1"; out="$2"
 crash="$root/src/crash"
-arm-none-eabi-g++ -mcpu=cortex-a9 -marm -mfloat-abi=soft -std=c++20 -Os -g -ffunction-sections \
+arm-none-eabi-g++ -mcpu=cortex-a9 -marm -mfloat-abi=soft -mno-unaligned-access -std=c++20 -Os -g -ffunction-sections \
     -fdata-sections -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -Wall \
     -Wextra -Wconversion -Wsign-conversion -Wshadow -Werror -DCLIO_QEMU_FAULT="$fault" \
     -DCLIO_QEMU_BOARD="\"vexpress-a9\"" -I"$here/common" -I"$crash/include" \

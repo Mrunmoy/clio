@@ -3,8 +3,9 @@
 
 #include "clio/crash/posix.hpp"
 
-#include <sched.h>
 #include <unistd.h>
+
+#include <sched.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
 #endif

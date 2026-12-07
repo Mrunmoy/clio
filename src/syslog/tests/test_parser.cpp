@@ -210,8 +210,8 @@ TEST(Rfc5424Parse, VersionWidenedToUint16AndOctetCountedNoOverflow)
 
     std::string_view msg;
     std::size_t consumed = 0;
-    EXPECT_EQ(parse_octet_counted("999999999999999999999999999999 <14>1 - - - - - -", msg,
-                                  consumed, ~std::size_t{0}),
+    EXPECT_EQ(parse_octet_counted("999999999999999999999999999999 <14>1 - - - - - -", msg, consumed,
+                                  ~std::size_t{0}),
               status::corrupt);
     EXPECT_EQ(consumed, 0U);
 }

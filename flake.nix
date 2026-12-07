@@ -14,6 +14,7 @@
     in {
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
+          hardeningDisable = [ "fortify" ];
           packages = with pkgs; [
             cmake ninja gcc clang clang-tools llvm gcovr
             gcc-arm-embedded
@@ -23,6 +24,15 @@
             babeltrace2
             (python3.withPackages (p: with p; [ pytest hypothesis pyelftools pyserial protobuf ]))
           ];
+          shellHook = ''
+            export CC="${pkgs.gcc}/bin/gcc"
+            export CXX="${pkgs.gcc}/bin/g++"
+            export AR="${pkgs.binutils}/bin/ar"
+            export NM="${pkgs.binutils}/bin/nm"
+            export SIZE="${pkgs.binutils}/bin/size"
+            export OBJCOPY="${pkgs.binutils}/bin/objcopy"
+            export OBJDUMP="${pkgs.binutils}/bin/objdump"
+          '';
         };
       });
     };

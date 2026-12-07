@@ -430,9 +430,8 @@ TEST_F(DispatcherTest, DetachRaceNeverCallsDetachedSink)
             // has delivered to a sink at least once: on a loaded machine the producer and
             // consumer threads may not have run at all during the first 4000 cycles.
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-            for (int iter = 0;
-                 iter < 4000 || (g[0].calls.load() + g[1].calls.load() == 0U &&
-                                 std::chrono::steady_clock::now() < deadline);
+            for (int iter = 0; iter < 4000 || (g[0].calls.load() + g[1].calls.load() == 0U &&
+                                               std::chrono::steady_clock::now() < deadline);
                  ++iter)
             {
                 guarded_sink& s = g[iter % 2];

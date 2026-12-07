@@ -42,8 +42,8 @@ void run_application_phase1()
     syslog(LOG_ERR, "Sensor %s timeout", "imu0");
     closelog();
 
-    CLIO_DEBUG("Writing {} bytes", expensive(512));            // storage: DEBUG compiled in
-    CLIO_TRACE("trace detail {}", expensive(1));               // storage: TRACE compiled out
+    CLIO_DEBUG("Writing {} bytes", expensive(512));             // storage: DEBUG compiled in
+    CLIO_TRACE("trace detail {}", expensive(1));                // storage: TRACE compiled out
     CLIO_LOG_M(network, WARNING, "Link flap {}", expensive(2)); // network: below ERROR, removed
     CLIO_LOG_M(network, ERROR, "Link down {}", expensive(3));   // network: ERROR compiled in
 }
@@ -88,9 +88,8 @@ extern "C" const std::uint8_t __build_id_note[];
 clio::bytes_view gnu_build_id()
 {
     const std::uint8_t* n = __build_id_note;
-    auto u32 = [](const std::uint8_t* p) {
-        return static_cast<std::uint32_t>(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24));
-    };
+    auto u32 = [](const std::uint8_t* p)
+    { return static_cast<std::uint32_t>(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)); };
     if (u32(n) != 4 || u32(n + 8) != 3 || u32(n + 4) > 32)
     {
         return {};
@@ -104,8 +103,8 @@ std::uint64_t read_clock(void*) noexcept
 }
 const clio::clock_source k_clock{&read_clock, nullptr,
                                  clio::clock_domain{1, clio::clock_kind::monotonic,
-                                                    clio::sync_state::unsynchronised, 64,
-                                                    1000000, 1000}};
+                                                    clio::sync_state::unsynchronised, 64, 1000000,
+                                                    1000}};
 
 std::size_t uart_write(void*, const std::uint8_t* d, std::size_t n) noexcept
 {
@@ -159,8 +158,7 @@ int main()
     clio::compat::stdio_configure(stdio);
 
     uart0_write(reinterpret_cast<const std::uint8_t*>("CLIOCAP1"), 8);
-    (void)clio::log::emit_session(g_logger, gnu_build_id(), 0xB007,
-                                  &k_clock.domain, 1);
+    (void)clio::log::emit_session(g_logger, gnu_build_id(), 0xB007, &k_clock.domain, 1);
 
     const std::uint32_t mallocs_before_app = board_malloc_calls();
     run_application_phase1();

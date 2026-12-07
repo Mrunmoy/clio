@@ -26,7 +26,7 @@ if arm-none-eabi-objdump -d "$out/armv6m.elf" | grep -qE '\s(ldrex|strex)'; then
     echo "FAIL: exclusive-access instruction in ARMv6-M image"; exit 1
 fi
 log="$out/armv6m.log"
-timeout 300 qemu-system-arm -M microbit -nographic -semihosting -kernel "$out/armv6m.elf" \
-    > "$log" 2>&1 || { cat "$log"; echo "FAIL: QEMU exit status $?"; exit 1; }
+timeout 300 qemu-system-arm -M microbit -nographic -semihosting -serial stdio -monitor none \
+    -kernel "$out/armv6m.elf" </dev/null > "$log" 2>&1 || { cat "$log"; echo "FAIL: QEMU exit status $?"; exit 1; }
 cat "$log"
 grep -q "ARMV6M PASS" "$log"

@@ -157,8 +157,8 @@ bool recorder::cas(std::size_t off, std::uint32_t& expected, std::uint32_t desir
 void recorder::saturating_add(std::size_t off, bool bounded) noexcept
 {
     std::uint32_t cur = load(off);
-    for (std::uint32_t attempt = 0; cur != 0xFFFFFFFFU && (!bounded || attempt < k_max_cas_attempts);
-         ++attempt)
+    for (std::uint32_t attempt = 0;
+         cur != 0xFFFFFFFFU && (!bounded || attempt < k_max_cas_attempts); ++attempt)
     {
         if (cas(off, cur, cur + 1U))
         {

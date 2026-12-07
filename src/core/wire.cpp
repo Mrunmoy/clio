@@ -414,7 +414,8 @@ std::size_t frame_record(bytes_view record, std::uint8_t* dst, std::size_t cap) 
     std::size_t out = 1;
     std::size_t code_pos = 0;
     std::uint8_t code = 1;
-    auto push = [&](std::uint8_t b) {
+    auto push = [&](std::uint8_t b)
+    {
         if (b == 0)
         {
             dst[code_pos] = code;

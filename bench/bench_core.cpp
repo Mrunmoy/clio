@@ -58,39 +58,52 @@ int main()
     clio::log::install_filter(&flt);
 
     constexpr std::uint32_t n = 2'000'000;
-    run("CLIO_INFO, no arguments", n, [](std::uint32_t i) {
-        CLIO_INFO("tick");
-        if ((i & 1023U) == 0U) drain();
-    });
-    run("CLIO_INFO, 3 integer arguments", n, [](std::uint32_t i) {
-        CLIO_INFO("a={} b={} c={}", i, i * 3U, -static_cast<int>(i));
-        if ((i & 1023U) == 0U) drain();
-    });
-    run("CLIO_INFO, string argument (16 chars)", n, [](std::uint32_t i) {
-        CLIO_INFO("name={}", "sixteen-chars-xx");
-        if ((i & 1023U) == 0U) drain();
-    });
+    run("CLIO_INFO, no arguments", n,
+        [](std::uint32_t i)
+        {
+            CLIO_INFO("tick");
+            if ((i & 1023U) == 0U)
+                drain();
+        });
+    run("CLIO_INFO, 3 integer arguments", n,
+        [](std::uint32_t i)
+        {
+            CLIO_INFO("a={} b={} c={}", i, i * 3U, -static_cast<int>(i));
+            if ((i & 1023U) == 0U)
+                drain();
+        });
+    run("CLIO_INFO, string argument (16 chars)", n,
+        [](std::uint32_t i)
+        {
+            CLIO_INFO("name={}", "sixteen-chars-xx");
+            if ((i & 1023U) == 0U)
+                drain();
+        });
     flt.set_global(clio::level::error);
-    run("CLIO_INFO filtered out at run time", n * 10U, [](std::uint32_t i) {
-        CLIO_INFO("a={} b={} c={}", i, i * 3U, -static_cast<int>(i));
-    });
+    run("CLIO_INFO filtered out at run time", n * 10U,
+        [](std::uint32_t i) { CLIO_INFO("a={} b={} c={}", i, i * 3U, -static_cast<int>(i)); });
     flt.set_global(clio::level::trace);
     drain();
-    run("ring reserve+commit+peek+pop, 32 bytes", n, [](std::uint32_t) {
-        auto r = g_ring.reserve(32);
-        std::memset(r.data, 0x5A, 32);
-        (void)g_ring.commit(r);
-        auto v = g_ring.peek();
-        g_sink = g_sink + v.size;
-        g_ring.pop();
-    });
+    run("ring reserve+commit+peek+pop, 32 bytes", n,
+        [](std::uint32_t)
+        {
+            auto r = g_ring.reserve(32);
+            std::memset(r.data, 0x5A, 32);
+            (void)g_ring.commit(r);
+            auto v = g_ring.peek();
+            g_sink = g_sink + v.size;
+            g_ring.pop();
+        });
     static std::uint8_t rec[48];
     static std::uint8_t frame[64];
     std::memset(rec, 0x11, sizeof rec);
-    run("frame_record (COBS + CRC32), 48-byte record", n, [](std::uint32_t i) {
-        rec[0] = static_cast<std::uint8_t>(i);
-        g_sink = g_sink + static_cast<std::uint32_t>(clio::wire::frame_record({rec, sizeof rec}, frame, sizeof frame));
-    });
+    run("frame_record (COBS + CRC32), 48-byte record", n,
+        [](std::uint32_t i)
+        {
+            rec[0] = static_cast<std::uint8_t>(i);
+            g_sink = g_sink + static_cast<std::uint32_t>(
+                                  clio::wire::frame_record({rec, sizeof rec}, frame, sizeof frame));
+        });
     std::printf("(sink %u)\n", static_cast<unsigned>(g_sink));
     return 0;
 }

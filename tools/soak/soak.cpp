@@ -184,11 +184,16 @@ int main(int argc, char** argv)
     std::uint32_t ring_bytes = 1U << 16U;
     for (int i = 1; i + 1 < argc; i += 2)
     {
-        if (!std::strcmp(argv[i], "--ops")) ops = std::strtoull(argv[i + 1], nullptr, 10);
-        else if (!std::strcmp(argv[i], "--seconds")) seconds = std::strtod(argv[i + 1], nullptr);
-        else if (!std::strcmp(argv[i], "--producers")) producers = static_cast<unsigned>(std::strtoul(argv[i + 1], nullptr, 10));
-        else if (!std::strcmp(argv[i], "--ring")) ring_bytes = static_cast<std::uint32_t>(std::strtoul(argv[i + 1], nullptr, 10));
-        else if (!std::strcmp(argv[i], "--self-test")) g_self_test = std::strtoul(argv[i + 1], nullptr, 10) != 0;
+        if (!std::strcmp(argv[i], "--ops"))
+            ops = std::strtoull(argv[i + 1], nullptr, 10);
+        else if (!std::strcmp(argv[i], "--seconds"))
+            seconds = std::strtod(argv[i + 1], nullptr);
+        else if (!std::strcmp(argv[i], "--producers"))
+            producers = static_cast<unsigned>(std::strtoul(argv[i + 1], nullptr, 10));
+        else if (!std::strcmp(argv[i], "--ring"))
+            ring_bytes = static_cast<std::uint32_t>(std::strtoul(argv[i + 1], nullptr, 10));
+        else if (!std::strcmp(argv[i], "--self-test"))
+            g_self_test = std::strtoul(argv[i + 1], nullptr, 10) != 0;
     }
     if (producers == 0 || producers > k_max_producers)
     {
@@ -221,16 +226,19 @@ int main(int argc, char** argv)
     std::thread timer;
     if (seconds > 0)
     {
-        timer = std::thread([&] {
-            while (!g_stop.load())
+        timer = std::thread(
+            [&]
             {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= seconds)
+                while (!g_stop.load())
                 {
-                    g_stop.store(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+                            .count() >= seconds)
+                    {
+                        g_stop.store(true);
+                    }
                 }
-            }
-        });
+            });
     }
     while (attempted < ops && !g_stop.load())
     {
@@ -245,16 +253,18 @@ int main(int argc, char** argv)
             before_delivered += g_prod[p].delivered;
         }
         std::atomic<bool> producers_done{false};
-        std::thread consumer([&] {
-            while (!producers_done.load(std::memory_order_acquire))
+        std::thread consumer(
+            [&]
             {
-                if (consume(ring) == 0)
+                while (!producers_done.load(std::memory_order_acquire))
                 {
-                    std::this_thread::yield();
+                    if (consume(ring) == 0)
+                    {
+                        std::this_thread::yield();
+                    }
                 }
-            }
-            consume(ring);
-        });
+                consume(ring);
+            });
         std::vector<std::thread> threads;
         for (unsigned p = 0; p < producers; ++p)
         {
@@ -298,10 +308,11 @@ int main(int argc, char** argv)
     {
         timer.join();
     }
-    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const double elapsed =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     const auto rs = ring.stats();
-    std::printf("soak: producers=%u ring=%u epochs=%" PRIu64 " elapsed=%.1fs\n", producers, ring_bytes,
-                epochs, elapsed);
+    std::printf("soak: producers=%u ring=%u epochs=%" PRIu64 " elapsed=%.1fs\n", producers,
+                ring_bytes, epochs, elapsed);
     std::printf("soak: attempted=%" PRIu64 " accepted=%" PRIu64 " dropped=%" PRIu64
                 " delivered=%" PRIu64 " (%.2f Mops/s)\n",
                 attempted, accepted, dropped, delivered,

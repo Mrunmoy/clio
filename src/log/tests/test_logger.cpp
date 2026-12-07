@@ -23,8 +23,8 @@ struct LoggerTest : ::testing::Test
     buffer::mpsc_ring ring;
     log::logger lg;
     std::uint64_t ticks = 1000;
-    clock_source clk{&fake_now, &ticks, clock_domain{2, clock_kind::monotonic,
-                                                       sync_state::unknown, 32, 1000000, 0}};
+    clock_source clk{&fake_now, &ticks,
+                     clock_domain{2, clock_kind::monotonic, sync_state::unknown, 32, 1000000, 0}};
 
     void SetUp() override
     {
@@ -56,8 +56,7 @@ TEST_F(LoggerTest, EncodesTypedArguments)
     };
     detail::site s{0xABCD0123, 77, 4, wire::kind::log};
     const char* str = "hello";
-    ASSERT_EQ(lg.emit(s, 42U, -5, true, 'x', 1.5f, 2.25, str, color::red,
-                      bytes_arg{"\x01\x02", 2}),
+    ASSERT_EQ(lg.emit(s, 42U, -5, true, 'x', 1.5f, 2.25, str, color::red, bytes_arg{"\x01\x02", 2}),
               status::ok);
     auto p = next();
     EXPECT_EQ(p.h.event_id, 0xABCD0123U);
@@ -363,4 +362,3 @@ TEST(Logger, FilterSamplingGlobalAndPerModule)
     EXPECT_EQ(f.set_module_sample(CLIO_MAX_MODULES + 1, 2), status::invalid_argument);
     EXPECT_EQ(f.clear_module_sample(CLIO_MAX_MODULES + 1), status::invalid_argument);
 }
-

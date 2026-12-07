@@ -7,7 +7,6 @@
 #include "board.hpp"
 
 #include <clio_generated_config.h>
-
 #include <cstddef>
 #include <cstdint>
 
@@ -83,15 +82,28 @@ extern "C" void reset_handler()
 }
 
 using vector = void (*)();
-__attribute__((section(".vectors"), used)) const vector g_vectors[16] = {
-    reinterpret_cast<vector>(__stack_top), reset_handler, fault_handler, fault_handler,
-    fault_handler, fault_handler, fault_handler, nullptr, nullptr, nullptr, nullptr,
-    fault_handler, fault_handler, nullptr, fault_handler, systick_handler};
+__attribute__((section(".vectors"), used))
+const vector g_vectors[16] = {reinterpret_cast<vector>(__stack_top),
+                              reset_handler,
+                              fault_handler,
+                              fault_handler,
+                              fault_handler,
+                              fault_handler,
+                              fault_handler,
+                              nullptr,
+                              nullptr,
+                              nullptr,
+                              nullptr,
+                              fault_handler,
+                              fault_handler,
+                              nullptr,
+                              fault_handler,
+                              systick_handler};
 
 void board_init()
 {
-    reg(0x40004008U) = 1; // UART0 TX enable
-    reg(0x40005008U) = 1; // UART1 TX enable
+    reg(0x40004008U) = 1;                     // UART0 TX enable
+    reg(0x40005008U) = 1;                     // UART1 TX enable
     reg(0xE000E014U) = k_sysclk / 1000U - 1U; // SysTick reload: 1 ms
     reg(0xE000E018U) = 0;
     reg(0xE000E010U) = 7; // processor clock, interrupt, enable

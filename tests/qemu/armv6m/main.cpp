@@ -13,10 +13,9 @@
 #include "clio/core/wire.hpp"
 #include "clio/log.hpp"
 #include "clio/log/logger.hpp"
+#include "semihost.hpp"
 
 #include <cstdint>
-
-#include "semihost.hpp"
 
 namespace
 {

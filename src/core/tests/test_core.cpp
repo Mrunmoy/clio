@@ -81,4 +81,3 @@ TEST(Core, DescriptorMakeProducesValidLayout)
     static_assert(bytes[16] == 1); // sig::count
     EXPECT_EQ(bytes.size(), desc_t::size);
 }
-

@@ -30,7 +30,7 @@ static inline void clio_irq_restore(uint32_t primask)
 }
 
 #define CLIO_ATOMIC_BASIC(N, T)                                                                    \
-    T clio_atomic_load_##N(const volatile void* p, int m) __asm__("__atomic_load_" #N);           \
+    T clio_atomic_load_##N(const volatile void* p, int m) __asm__("__atomic_load_" #N);            \
     T clio_atomic_load_##N(const volatile void* p, int m)                                          \
     {                                                                                              \
         (void)m;                                                                                   \
@@ -39,7 +39,7 @@ static inline void clio_irq_restore(uint32_t primask)
         clio_irq_restore(s);                                                                       \
         return v;                                                                                  \
     }                                                                                              \
-    void clio_atomic_store_##N(volatile void* p, T v, int m) __asm__("__atomic_store_" #N);       \
+    void clio_atomic_store_##N(volatile void* p, T v, int m) __asm__("__atomic_store_" #N);        \
     void clio_atomic_store_##N(volatile void* p, T v, int m)                                       \
     {                                                                                              \
         (void)m;                                                                                   \
@@ -47,7 +47,7 @@ static inline void clio_irq_restore(uint32_t primask)
         *(volatile T*)p = v;                                                                       \
         clio_irq_restore(s);                                                                       \
     }                                                                                              \
-    T clio_atomic_exchange_##N(volatile void* p, T v, int m) __asm__("__atomic_exchange_" #N);    \
+    T clio_atomic_exchange_##N(volatile void* p, T v, int m) __asm__("__atomic_exchange_" #N);     \
     T clio_atomic_exchange_##N(volatile void* p, T v, int m)                                       \
     {                                                                                              \
         (void)m;                                                                                   \
@@ -57,8 +57,8 @@ static inline void clio_irq_restore(uint32_t primask)
         clio_irq_restore(s);                                                                       \
         return old;                                                                                \
     }                                                                                              \
-    bool clio_atomic_cas_##N(volatile void* p, void* expected, T desired, int ms, int mf)          \
-        __asm__("__atomic_compare_exchange_" #N);                                                  \
+    bool clio_atomic_cas_##N(volatile void* p, void* expected, T desired, int ms,                  \
+                             int mf) __asm__("__atomic_compare_exchange_" #N);                     \
     bool clio_atomic_cas_##N(volatile void* p, void* expected, T desired, int ms, int mf)          \
     {                                                                                              \
         (void)ms;                                                                                  \
@@ -79,8 +79,8 @@ static inline void clio_irq_restore(uint32_t primask)
     }
 
 #define CLIO_ATOMIC_RMW(N, T, NAME, EXPR)                                                          \
-    T clio_atomic_fetch_##NAME##_##N(volatile void* p, T v, int m)                                 \
-        __asm__("__atomic_fetch_" #NAME "_" #N);                                                   \
+    T clio_atomic_fetch_##NAME##_##N(volatile void* p, T v,                                        \
+                                     int m) __asm__("__atomic_fetch_" #NAME "_" #N);               \
     T clio_atomic_fetch_##NAME##_##N(volatile void* p, T v, int m)                                 \
     {                                                                                              \
         (void)m;                                                                                   \
@@ -90,8 +90,8 @@ static inline void clio_irq_restore(uint32_t primask)
         clio_irq_restore(s);                                                                       \
         return old;                                                                                \
     }                                                                                              \
-    T clio_atomic_##NAME##_fetch_##N(volatile void* p, T v, int m)                                 \
-        __asm__("__atomic_" #NAME "_fetch_" #N);                                                   \
+    T clio_atomic_##NAME##_fetch_##N(volatile void* p, T v,                                        \
+                                     int m) __asm__("__atomic_" #NAME "_fetch_" #N);               \
     T clio_atomic_##NAME##_fetch_##N(volatile void* p, T v, int m)                                 \
     {                                                                                              \
         (void)m;                                                                                   \
@@ -107,7 +107,7 @@ static inline void clio_irq_restore(uint32_t primask)
     CLIO_ATOMIC_BASIC(N, T)                                                                        \
     CLIO_ATOMIC_RMW(N, T, add, old + v)                                                            \
     CLIO_ATOMIC_RMW(N, T, sub, old - v)                                                            \
-    CLIO_ATOMIC_RMW(N, T, and, old & v)                                                            \
+    CLIO_ATOMIC_RMW(N, T, and, old& v)                                                             \
     CLIO_ATOMIC_RMW(N, T, or, old | v)                                                             \
     CLIO_ATOMIC_RMW(N, T, xor, old ^ v)                                                            \
     CLIO_ATOMIC_RMW(N, T, nand, ~(old & v))

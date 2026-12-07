@@ -93,7 +93,7 @@ extern "C"
 #endif
 
 #if defined(CLIO_COMPAT_DECLARE_SYSLOG_NAMES) && !defined(CLIO_COMPAT_IMPLEMENTATION)
-#if (defined(CLIO_ENABLE) && !CLIO_ENABLE) ||                                                     \
+#if (defined(CLIO_ENABLE) && !CLIO_ENABLE) ||                                                      \
     (defined(CLIO_ENABLE_SYSLOG_COMPAT) && !CLIO_ENABLE_SYSLOG_COMPAT)
 static inline int clio_compat_setlogmask_disabled(void)
 {
@@ -111,7 +111,8 @@ extern "C"
 #endif
     void openlog(const char* ident, int option, int facility);
     void syslog(int priority, const char* format, ...) __attribute__((format(printf, 2, 3)));
-    void vsyslog(int priority, const char* format, va_list ap) __attribute__((format(printf, 2, 0)));
+    void vsyslog(int priority, const char* format, va_list ap)
+        __attribute__((format(printf, 2, 0)));
     int setlogmask(int mask);
     void closelog(void);
 #ifdef __cplusplus
