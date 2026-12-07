@@ -398,6 +398,11 @@ private:
     std::atomic<std::uint32_t> m_truncated{0};
 };
 
+// Emits a session record (docs/EVENT_FORMAT.md): format version, build id (<= 32 bytes used),
+// boot id and the clock domains whose ticks later records carry. Emit it first in every capture.
+status emit_session(logger& l, bytes_view build_id, std::uint64_t boot_id,
+                    const clock_domain* domains, std::size_t domain_count) noexcept;
+
 // Process-wide logger used by the instrumentation macros. nullptr (the default) means records
 // are discarded and counted in dropped_without_logger().
 void install(logger* l) noexcept;

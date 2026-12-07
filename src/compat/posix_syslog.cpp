@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
+#define CLIO_COMPAT_IMPLEMENTATION 1
+
 #include "clio/compat/posix_syslog.hpp"
 
 #include "clio/compat/text_sites.hpp"

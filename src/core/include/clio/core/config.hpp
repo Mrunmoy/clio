@@ -81,10 +81,12 @@
 #ifndef CLIO_ENABLE_FLOAT_ARGS
 #define CLIO_ENABLE_FLOAT_ARGS 1
 #endif
-// 1: disabled call sites keep their arguments inside an unevaluated sizeof so they still
-// type-check. 0: disabled call sites expand to ((void)0) and arguments are not even parsed.
+// 1 (default): disabled call sites keep their arguments inside an unevaluated sizeof operand, so
+// they still type-check and count as used, but generate no code, evaluate nothing and emit no
+// strings. 0: disabled call sites expand to ((void)0) and arguments are not even parsed (variables
+// used only for logging then trigger unused-variable warnings).
 #ifndef CLIO_DISABLED_TYPECHECK
-#define CLIO_DISABLED_TYPECHECK 0
+#define CLIO_DISABLED_TYPECHECK 1
 #endif
 
 #ifndef CLIO_DEFAULT_LOG_LEVEL

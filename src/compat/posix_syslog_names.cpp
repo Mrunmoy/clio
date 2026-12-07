@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
+#define CLIO_COMPAT_IMPLEMENTATION 1
+
 // Standard POSIX names for the Clio syslog bridge. Compiled into clio_compat_posix_syslog only
 // when the C library has no <syslog.h>; the interposing target defines
 // CLIO_COMPAT_INTERPOSE_SYSLOG to provide them on a hosted libc as well. <syslog.h> is never

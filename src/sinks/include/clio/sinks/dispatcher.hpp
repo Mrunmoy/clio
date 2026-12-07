@@ -142,6 +142,7 @@ private:
     void account(slot& sl, const sink& s) noexcept;
     std::uint32_t offer_all(const wire::parsed_record& rec, bytes_view raw, bool& any) noexcept;
     void maybe_emit_loss() noexcept;
+    [[nodiscard]] bool any_attached() const noexcept;
     status build_and_offer_loss(const loss_snapshot& snap) noexcept;
 
     buffer::mpsc_ring* m_ring = nullptr;

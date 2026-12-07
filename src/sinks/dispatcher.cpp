@@ -284,9 +284,24 @@ loss_snapshot dispatcher::loss() const noexcept
     return s;
 }
 
+bool dispatcher::any_attached() const noexcept
+{
+    for (const auto& sl : m_slots)
+    {
+        const std::uint32_t st = sl.word.load(std::memory_order_acquire) & k_state_mask;
+        if (st == k_active || st == k_in_use)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 void dispatcher::maybe_emit_loss() noexcept
 {
-    if (!m_cfg.emit_loss_records)
+    // A loss record nobody can receive would itself be lost and consume a sequence number;
+    // defer it until a sink is attached. Counters are cumulative, so nothing is missed.
+    if (!m_cfg.emit_loss_records || !any_attached())
     {
         return;
     }
@@ -319,6 +334,10 @@ void dispatcher::maybe_emit_loss() noexcept
 
 status dispatcher::emit_loss_now() noexcept
 {
+    if (!any_attached())
+    {
+        return status::detached;
+    }
     loss_snapshot snap = loss();
     if (m_cfg.collect_loss != nullptr)
     {

@@ -81,4 +81,43 @@ extern "C"
 }
 #endif
 
+/* Standard names for C libraries without <syslog.h> (newlib, picolibc). With syslog
+ * compatibility compiled out they expand to nothing and their arguments are not evaluated. */
+#if defined(__has_include)
+#if __has_include(<clio_generated_config.h>)
+#include <clio_generated_config.h>
+#endif
+#if !__has_include(<syslog.h>)
+#define CLIO_COMPAT_DECLARE_SYSLOG_NAMES 1
+#endif
+#endif
+
+#if defined(CLIO_COMPAT_DECLARE_SYSLOG_NAMES) && !defined(CLIO_COMPAT_IMPLEMENTATION)
+#if (defined(CLIO_ENABLE) && !CLIO_ENABLE) ||                                                     \
+    (defined(CLIO_ENABLE_SYSLOG_COMPAT) && !CLIO_ENABLE_SYSLOG_COMPAT)
+static inline int clio_compat_setlogmask_disabled(void)
+{
+    return 0xFF;
+}
+#define openlog(ident, option, facility) ((void)0)
+#define syslog(...) ((void)0)
+#define vsyslog(priority, format, ap) ((void)0)
+#define setlogmask(mask) clio_compat_setlogmask_disabled()
+#define closelog() ((void)0)
+#else
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+    void openlog(const char* ident, int option, int facility);
+    void syslog(int priority, const char* format, ...) __attribute__((format(printf, 2, 3)));
+    void vsyslog(int priority, const char* format, va_list ap) __attribute__((format(printf, 2, 0)));
+    int setlogmask(int mask);
+    void closelog(void);
+#ifdef __cplusplus
+}
+#endif
+#endif
+#endif
+
 #endif

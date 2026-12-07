@@ -184,3 +184,27 @@ TEST(Logger, FilterSemantics)
     EXPECT_FALSE(f.admits(3, CLIO_LEVEL_DEBUG));
     EXPECT_EQ(f.set_module(CLIO_MAX_MODULES + 1, level::debug), status::invalid_argument);
 }
+
+TEST_F(LoggerTest, SessionRecord)
+{
+    const std::uint8_t id[4] = {1, 2, 3, 4};
+    ASSERT_EQ(log::emit_session(lg, {id, 4}, 77, &clk.domain, 1), status::ok);
+    auto p = next();
+    EXPECT_EQ(p.h.k, wire::kind::session);
+    EXPECT_EQ(p.h.argc, 9);
+    wire::reader r(p.args.data, p.args.size);
+    wire::arg_value a;
+    ASSERT_EQ(wire::read_arg(r, a), status::ok);
+    EXPECT_EQ(a.u, wire::k_format_version);
+    ASSERT_EQ(wire::read_arg(r, a), status::ok);
+    EXPECT_EQ(a.t, wire::tag::bytes);
+    EXPECT_EQ(a.b.size, 4U);
+    ASSERT_EQ(wire::read_arg(r, a), status::ok);
+    EXPECT_EQ(a.u, 77U);
+    for (int i = 0; i < 6; ++i)
+    {
+        ASSERT_EQ(wire::read_arg(r, a), status::ok);
+    }
+    EXPECT_EQ(a.u, 0U); // uncertainty_ns of the fixture domain
+    EXPECT_EQ(r.remaining(), 0U);
+}
