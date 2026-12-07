@@ -161,3 +161,4 @@ In this commit (2026-12-07 evening, Sydney time):
 - Finding 8: with SCTLR.A = 1 still set when capture runs, capture faults again (nested);
   -mno-unaligned-access on Clio sources alone did not fix it (newlib routines). The test's
   abort vector clears SCTLR.A first; documented in KNOWN_LIMITATIONS.
+- Finding 9 (CI): DispatcherTest.DetachRaceNeverCallsDetachedSink liveness check flaked on a loaded runner (no delivery within 4000 attach/detach cycles in 7 ms). Safety part passed. Test now keeps cycling, bounded at 20 s, until a delivery happens.
