@@ -71,8 +71,8 @@ enum class level : std::uint8_t
 
 [[nodiscard]] constexpr level from_syslog_severity(std::uint8_t s) noexcept
 {
-    constexpr level map[8] = {level::emergency, level::alert,   level::critical, level::error,
-                              level::warning,   level::notice,  level::info,     level::debug};
+    constexpr level map[8] = {level::emergency, level::alert,  level::critical, level::error,
+                              level::warning,   level::notice, level::info,     level::debug};
     return s < 8 ? map[s] : level::debug;
 }
 
