@@ -251,8 +251,11 @@ def format_time(session: Optional[Session], rec: Record, ext: Optional[int]) -> 
     if dom.kind == 2:
         # realtime_unix: nanosecond-scaled ticks since the Unix epoch, per the clock contract.
         ns = ext if ext is not None else rec.timestamp
-        when = _dt.datetime.fromtimestamp(ns // 1_000_000_000, tz=_dt.timezone.utc)
         sync = "" if dom.sync == 1 else f" ({SYNC_NAMES.get(dom.sync, dom.sync)})"
+        try:
+            when = _dt.datetime.fromtimestamp(ns // 1_000_000_000, tz=_dt.timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return f"ticks={ns}@d{rec.clock_domain} (out-of-range unix time){sync}"
         return f"{when.strftime('%Y-%m-%dT%H:%M:%S')}.{ns % 1_000_000_000:09d}Z{sync}"
     secs = ticks_to_seconds(dom, ext)
     if secs is None:

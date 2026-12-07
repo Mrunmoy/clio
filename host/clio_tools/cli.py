@@ -13,15 +13,35 @@ from typing import List, Optional
 
 from . import __version__
 from .analyse import analyse, format_text as analyse_text
-from .crash import CrashError, all_lookup_addresses, check_elf, format_report, load_crashes
+from .crash import (
+    CrashError,
+    all_lookup_addresses,
+    check_elf,
+    format_json as crash_json,
+    format_report,
+    load_crashes,
+)
 from .dictionary import Dictionary, DictionaryError, extract_from_elf
 from .elf import ElfError, ElfFile
+from .flight import (
+    FlightError,
+    format_text as flight_text,
+    parse_flight_image,
+    to_json as flight_json,
+)
+from .journal import (
+    JournalError,
+    export_capture_bytes,
+    format_text as journal_text,
+    parse_journal_image,
+    to_json as journal_json,
+)
 from .metrics import format_text as metrics_text
 from .metrics import summarise, to_csv, to_json, to_otlp, validate_otlp
 from .model import CaptureError, check_build_id, load_capture, read_file
 from .render import json_record, render, text_line
 from .symbolize import Symbolizer, SymbolizerError
-from .trace_export import to_chrome, to_ctf
+from .trace_export import ExportError, to_chrome, to_ctf
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -138,8 +158,8 @@ def cmd_decode(args) -> int:
 # --- crash ---------------------------------------------------------------------------------------
 
 
-def _crash_reports(recs, elf: Optional[ElfFile], symbolizer: Optional[Symbolizer],
-                   allow_mismatch: bool) -> List[str]:
+def _crash_items(recs, elf: Optional[ElfFile], symbolizer: Optional[Symbolizer],
+                 allow_mismatch: bool):
     out = []
     for rec in recs:
         warnings = []
@@ -148,8 +168,16 @@ def _crash_reports(recs, elf: Optional[ElfFile], symbolizer: Optional[Symbolizer
         symbols = None
         if symbolizer is not None:
             symbols = symbolizer.lookup(all_lookup_addresses(rec, elf))
-        out.append(format_report(rec, symbols, elf, warnings))
+        out.append((rec, symbols, warnings))
     return out
+
+
+def _crash_reports(recs, elf: Optional[ElfFile], symbolizer: Optional[Symbolizer],
+                   allow_mismatch: bool) -> List[str]:
+    return [
+        format_report(rec, symbols, elf, warnings)
+        for rec, symbols, warnings in _crash_items(recs, elf, symbolizer, allow_mismatch)
+    ]
 
 
 def cmd_crash(args) -> int:
@@ -166,8 +194,16 @@ def cmd_crash(args) -> int:
         for rec in recs:  # architecture/build checks before running any tool
             check_elf(rec, elf, args.allow_mismatch)
         symbolizer = Symbolizer(args.elf, args.toolchain_prefix, args.symbolizer)
-    reports = _crash_reports(recs, elf, symbolizer, args.allow_mismatch)
-    _write_out(args.output, "\n\n".join(reports) + "\n")
+    items = _crash_items(recs, elf, symbolizer, args.allow_mismatch)
+    if args.format == "json":
+        doc = {
+            "crashes": [crash_json(rec, symbols, elf, warnings) for rec, symbols, warnings in items],
+            "errors": list(errors),
+        }
+        _write_out(args.output, json.dumps(doc, indent=1) + "\n")
+    else:
+        reports = [format_report(rec, symbols, elf, warnings) for rec, symbols, warnings in items]
+        _write_out(args.output, "\n\n".join(reports) + "\n")
     return EXIT_PROBLEMS if args.strict and errors else EXIT_OK
 
 
@@ -220,10 +256,12 @@ def cmd_monitor(args) -> int:
 def cmd_trace(args) -> int:
     dictionary = _load_dict(args.dictionary)
     cap = _load_capture(args, dictionary)
+    problems = cap.stats.corrupted + len(cap.gaps) + len(cap.session_errors)
     if args.format in ("chrome", "perfetto"):
         doc = to_chrome(cap, dictionary, domain=args.domain, include_logs=not args.no_logs)
         _write_out(args.output, json.dumps(doc) + "\n")
         od = doc["otherData"]
+        problems += od["incomplete"] + od["orphan_ends"]
         print(f"{len(doc['traceEvents'])} trace events -> {args.output}; {od['time_base']}; "
               f"{od['incomplete']} incomplete, {od['skipped_records_without_timestamp']} records "
               "without timestamp skipped", file=sys.stderr)
@@ -231,10 +269,18 @@ def cmd_trace(args) -> int:
         if not args.output or args.output == "-":
             raise CliError("CTF output needs a directory: -o <dir>")
         info = to_ctf(cap, dictionary, args.output, domain=args.domain)
+        if info.get("skipped_overflow_time"):
+            _warn(f"{info['skipped_overflow_time']} record(s) skipped: timestamp >= 2^64")
+        problems += (
+            info.get("incomplete", 0)
+            + info.get("orphan_ends", 0)
+            + info.get("skipped_negative_time", 0)
+            + info.get("skipped_overflow_time", 0)
+        )
         print(f"{info['events']} CTF events -> {args.output}/; {info['time_base']}; "
               f"{info['skipped_records_without_timestamp']} records without timestamp skipped",
               file=sys.stderr)
-    return EXIT_OK
+    return EXIT_PROBLEMS if args.strict and problems else EXIT_OK
 
 
 def cmd_metrics(args) -> int:
@@ -269,6 +315,47 @@ def cmd_analyse(args) -> int:
     bad = (rep["stream"]["corrupted"] or rep["sequence"]["missing_records"]
            or not rep["loss_reconciles"])
     return EXIT_PROBLEMS if args.strict and bad else EXIT_OK
+
+
+# --- flight / journal ----------------------------------------------------------------------------
+
+
+def cmd_flight(args) -> int:
+    dictionary = _load_dict(args.dictionary)
+    img = parse_flight_image(read_file(args.image))
+    if args.format == "json":
+        text = json.dumps(flight_json(img, dictionary), indent=1) + "\n"
+    else:
+        text = flight_text(img, dictionary)
+    _write_out(args.output, text)
+    problems = int(img.header_repaired) + img.corrupt + img.uncommitted
+    return EXIT_PROBLEMS if args.strict and problems else EXIT_OK
+
+
+def cmd_journal(args) -> int:
+    dictionary = _load_dict(args.dictionary)
+    img = parse_journal_image(
+        read_file(args.image),
+        args.erase_size,
+        program_size=args.program_size,
+        journal_id=args.journal_id,
+        erased_value=args.erased_value,
+    )
+    if args.export_capture:
+        cap_bytes = export_capture_bytes(img)
+        try:
+            with open(args.export_capture, "wb") as f:
+                f.write(cap_bytes)
+        except OSError as exc:
+            raise CliError(f"{args.export_capture}: cannot write: {exc.strerror}") from exc
+    if args.format == "json":
+        text = json.dumps(journal_json(img, dictionary), indent=1) + "\n"
+    else:
+        text = journal_text(img, dictionary)
+    _write_out(args.output, text)
+    corrupt_blocks = sum(1 for b in img.blocks if b.state == "corrupt")
+    problems = len(img.torn_writes) + len(img.gaps) + corrupt_blocks
+    return EXIT_PROBLEMS if args.strict and problems else EXIT_OK
 
 
 # --- parser --------------------------------------------------------------------------------------
@@ -310,6 +397,7 @@ def build_parser() -> argparse.ArgumentParser:
                     default="auto")
     sp.add_argument("--no-symbols", action="store_true")
     sp.add_argument("--allow-mismatch", action="store_true")
+    sp.add_argument("--format", choices=["text", "json"], default="text")
     sp.add_argument("-o", "--output")
     sp.add_argument("--strict", action="store_true")
     sp.set_defaults(func=cmd_crash)
@@ -344,6 +432,32 @@ def build_parser() -> argparse.ArgumentParser:
     capture_args(sp, need_dict=False)
     sp.add_argument("--format", choices=["text", "json"], default="text")
     sp.set_defaults(func=cmd_analyse)
+
+    sp = sub.add_parser("flight", help="inspect a raw flight-recorder retained-RAM image")
+    sp.add_argument("image", help="raw flight-recorder binary image")
+    sp.add_argument("--dictionary", "--dict", "-d", dest="dictionary", help="firmware.events.json")
+    sp.add_argument("--format", choices=["text", "json"], default="text")
+    sp.add_argument("-o", "--output", help="output file (default stdout)")
+    sp.add_argument("--strict", action="store_true",
+                    help=f"exit {EXIT_PROBLEMS} if the image had anomalies")
+    sp.set_defaults(func=cmd_flight)
+
+    sp = sub.add_parser("journal", help="inspect a raw flash journal image")
+    sp.add_argument("image", help="raw flash journal binary image")
+    sp.add_argument("--erase-size", type=int, required=True, help="erase block size in bytes")
+    sp.add_argument("--program-size", type=int, help="program granularity in bytes (auto if omitted)")
+    sp.add_argument("--journal-id", type=lambda s: int(s, 0),
+                    help="expected journal id (auto-detected if omitted)")
+    sp.add_argument("--erased-value", type=lambda s: int(s, 0), default=0xFF,
+                    help="erased byte value (default 0xFF)")
+    sp.add_argument("--dictionary", "--dict", "-d", dest="dictionary", help="firmware.events.json")
+    sp.add_argument("--format", choices=["text", "json"], default="text")
+    sp.add_argument("--export-capture", metavar="FILE",
+                    help="export committed records as a CLIOCAP1 capture file")
+    sp.add_argument("-o", "--output", help="output file (default stdout)")
+    sp.add_argument("--strict", action="store_true",
+                    help=f"exit {EXIT_PROBLEMS} if torn writes, gaps, or corrupt blocks exist")
+    sp.set_defaults(func=cmd_journal)
     return p
 
 
@@ -352,7 +466,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (CliError, CaptureError, DictionaryError, ElfError, CrashError, SymbolizerError) as exc:
+    except (
+        CliError,
+        CaptureError,
+        DictionaryError,
+        ElfError,
+        CrashError,
+        SymbolizerError,
+        ExportError,
+        FlightError,
+        JournalError,
+    ) as exc:
         print(f"clio {args.command}: error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except BrokenPipeError:

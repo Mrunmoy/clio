@@ -552,16 +552,91 @@ def format_report(rec: CrashRecord, symbols: Optional[Dict[int, list]], elf: Opt
         elif not cands:
             L.append("  <none found>")
         for addr, v in cands:
-            frames = (symbols or {}).get(code_address(rec, v) - (1 if rec.arch in (1, 2, 3, 4) else 0))
+            frames = (symbols or {}).get(_candidate_lookup_addr(rec, v))
             sym = frames[-1].__str__() if frames else "<not symbolicated>"
             L.append(f"  [sp 0x{addr:x}] 0x{v:08x} -> call site? {sym}")
     return "\n".join(L)
 
 
+def _candidate_lookup_addr(rec: CrashRecord, value: int) -> int:
+    addr = code_address(rec, value)
+    if rec.arch in (1, 2, 3, 4) and addr > 0:
+        return addr - 1
+    return addr
+
+
+def format_json(rec: CrashRecord, symbols: Optional[Dict[int, list]], elf: Optional[ElfFile],
+                warnings: List[str]) -> dict:
+    """Machine-readable JSON representation of a decoded crash record."""
+    def _frames(addr: int):
+        if symbols is None:
+            return None
+        return [
+            {"function": f.function, "location": f.location, "inlined": f.inlined}
+            for f in (symbols.get(addr) or [])
+        ]
+
+    lookups = []
+    for lk in plan_lookups(rec):
+        lookups.append({
+            "label": lk.label,
+            "value": lk.value,
+            "lookup": lk.lookup if lk.lookup >= 0 else None,
+            "note": lk.note,
+            "frames": _frames(lk.lookup) if lk.lookup >= 0 else None,
+        })
+
+    cands = []
+    for addr, v in stack_candidates(rec, elf):
+        lk_addr = _candidate_lookup_addr(rec, v)
+        cands.append({
+            "stack_address": addr,
+            "value": v,
+            "lookup": lk_addr,
+            "frames": _frames(lk_addr),
+        })
+
+    return {
+        "source": rec.source,
+        "arch": rec.arch,
+        "arch_name": rec.arch_name,
+        "fault_kind": rec.fault_kind,
+        "fault_name": rec.fault_name,
+        "core": rec.core,
+        "sequence": rec.sequence,
+        "flags": rec.flags,
+        "flag_names": rec.flag_names,
+        "offset": rec.offset,
+        "context": rec.context,
+        "time": rec.time,
+        "build_id": rec.build_id.hex() if rec.build_id is not None else None,
+        "warnings": list(warnings),
+        "registers": dict(rec.registers),
+        "fault_regs": dict(rec.fault_regs),
+        "fault_status": fault_status_lines(rec),
+        "device_decoded": list(rec.device_decoded),
+        "fault_address": (
+            {"address": rec.fault_address[0], "source": rec.fault_address[1]}
+            if rec.fault_address is not None else None
+        ),
+        "stack_bounds": rec.stack_bounds,
+        "stack_snapshot": (
+            {"start": rec.stack_snapshot[0], "length": len(rec.stack_snapshot[1])}
+            if rec.stack_snapshot is not None else None
+        ),
+        "nested": rec.nested,
+        "flight_recorder": rec.flight_recorder,
+        "notes": list(rec.notes),
+        "unknown_tlvs": list(rec.unknown_tlvs),
+        "lookups": lookups,
+        "stack_candidates": cands,
+    }
+
+
 def all_lookup_addresses(rec: CrashRecord, elf: Optional[ElfFile]) -> List[int]:
     addrs = [lk.lookup for lk in plan_lookups(rec) if lk.lookup >= 0]
     for _, v in stack_candidates(rec, elf):
-        addrs.append(code_address(rec, v) - (1 if rec.arch in (1, 2, 3, 4) else 0))
+        addrs.append(_candidate_lookup_addr(rec, v))
     return addrs
 
 

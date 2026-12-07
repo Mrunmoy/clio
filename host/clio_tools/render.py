@@ -25,9 +25,12 @@ from .wire import (
     TAG_BYTES,
     TAG_CHAR,
     TAG_DOUBLE,
+    TAG_ENUM,
     TAG_FLOAT,
     TAG_POINTER,
+    TAG_SIGNED,
     TAG_STRING,
+    TAG_UNSIGNED,
     Arg,
 )
 
@@ -119,10 +122,36 @@ def json_value(a: Arg):
     return v
 
 
-def substitute(fmt: str, values: List[str]) -> Tuple[str, int, int]:
-    """Replace "{}" placeholders in order ("{{" and "}}" are literal braces).
+_HEX_SPECS = {":x", ":X", ":#x", ":#X"}
 
-    Returns (text, placeholders, used).
+
+def _format_hex(iv: int, spec: str) -> str:
+    # Match device text_format.cpp: negative signed integers render as 64-bit two's complement.
+    u = iv & 0xFFFFFFFFFFFFFFFF
+    upper = spec.endswith("X")
+    prefix = ("0X" if upper else "0x") if "#" in spec else ""
+    digits = f"{u:X}" if upper else f"{u:x}"
+    return prefix + digits
+
+
+def _format_spec_value(val: str, arg: Optional[Arg], spec: str) -> str:
+    if spec not in _HEX_SPECS:
+        return val
+    if arg is not None:
+        if arg.tag in (TAG_UNSIGNED, TAG_SIGNED, TAG_ENUM, TAG_POINTER):
+            return _format_hex(int(arg.value), spec)
+        return val
+    try:
+        iv = int(val, 0)
+    except ValueError:
+        return val
+    return _format_hex(iv, spec)
+
+
+def substitute(fmt: str, values: List[str], args: Optional[List[Arg]] = None) -> Tuple[str, int, int]:
+    """Replace "{}", "{:x}", "{:X}", "{:#x}", "{:#X}" placeholders in order.
+
+    "{{" and "}}" are literal braces. Returns (text, placeholders, used).
     """
     out = []
     i = 0
@@ -137,14 +166,21 @@ def substitute(fmt: str, values: List[str]) -> Tuple[str, int, int]:
         elif c == "}" and i + 1 < n and fmt[i + 1] == "}":
             out.append("}")
             i += 2
-        elif c == "{" and i + 1 < n and fmt[i + 1] == "}":
-            placeholders += 1
-            if used < len(values):
-                out.append(values[used])
-                used += 1
+        elif c == "{":
+            close = fmt.find("}", i + 1)
+            spec = fmt[i + 1 : close] if close != -1 else None
+            if spec == "" or spec in _HEX_SPECS:
+                placeholders += 1
+                if used < len(values):
+                    arg = args[used] if args is not None and used < len(args) else None
+                    out.append(_format_spec_value(values[used], arg, spec))
+                    used += 1
+                else:
+                    out.append("<missing>")
+                i = close + 1
             else:
-                out.append("<missing>")
-            i += 2
+                out.append(c)
+                i += 1
         else:
             out.append(c)
             i += 1
@@ -218,7 +254,7 @@ def render(entry: Entry, dictionary: Optional[Dictionary]) -> Rendered:
                 issues + [mismatch],
                 signature_mismatch=True,
             )
-        text, ph, used = substitute(d.text, values)
+        text, ph, used = substitute(d.text, values, rec.args)
         if used < len(values):
             text += " [extra args: " + ", ".join(values[used:]) + "]"
         if ph > len(values) and rec.truncated:
