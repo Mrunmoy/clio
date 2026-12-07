@@ -8,6 +8,7 @@
 //   - per-producer counters strictly increase: no reordering or duplication within a producer;
 //   - attempted == accepted + dropped and delivered == accepted: no silent loss.
 // Runs until --ops operations have been attempted or --seconds have elapsed.
+// --self-test 1 also checks that the verifier catches a deliberately corrupted record.
 
 #define CLIO_MODULE_NAME soak
 #include "clio/buffer/ring.hpp"
@@ -49,10 +50,14 @@ struct producer_state
 producer_state g_prod[k_max_producers];
 std::atomic<bool> g_stop{false};
 std::atomic<std::uint64_t> g_failures{0};
+bool g_self_test = false;
+bool g_quiet = false;
+bool g_self_test_detected = false;
+std::uint64_t g_seen = 0;
 
 void fail(const char* what, std::uint64_t a = 0, std::uint64_t b = 0)
 {
-    if (g_failures.fetch_add(1) < 10)
+    if (g_failures.fetch_add(1) < 10 && !g_quiet)
     {
         std::fprintf(stderr, "INTEGRITY FAILURE: %s (%" PRIu64 ", %" PRIu64 ")\n", what, a, b);
     }
@@ -114,6 +119,21 @@ void verify(const std::uint8_t* rec, std::size_t n)
         fail("check word mismatch", p, c);
         return;
     }
+    if (r.remaining() != 0U)
+    {
+        // Optional fourth argument: the producer's label string.
+        std::uint8_t t = 0;
+        std::uint64_t len = 0;
+        clio::bytes_view text{};
+        const char* expect = (p & 1U) ? "odd" : "even";
+        if (!r.u8(t) || t != static_cast<std::uint8_t>(clio::wire::tag::str) || !r.uleb(len) ||
+            !r.take(static_cast<std::size_t>(len), text) || len != std::strlen(expect) ||
+            std::memcmp(text.data, expect, text.size) != 0 || r.remaining() != 0U)
+        {
+            fail("label argument", p, c);
+            return;
+        }
+    }
     auto& st2 = g_prod[p];
     if (st2.seen && c <= st2.last_counter)
     {
@@ -134,6 +154,21 @@ std::uint64_t consume(clio::buffer::mpsc_ring& ring)
         {
             return n;
         }
+        if (g_self_test && ++g_seen == 1000U)
+        {
+            // Self-test: verify a copy with one flipped bit in the last argument byte. The
+            // verifier must report it (CRC is recomputed by framing, so only the check word
+            // or argument decoding can catch it).
+            std::uint8_t copy[CLIO_MAX_EVENT_SIZE];
+            std::memcpy(copy, v.data, v.size);
+            copy[v.size - 1U] ^= 0x01U;
+            const std::uint64_t before = g_failures.load();
+            g_quiet = true;
+            verify(copy, v.size);
+            g_quiet = false;
+            g_self_test_detected = g_failures.load() > before;
+            g_failures.store(before);
+        }
         verify(v.data, v.size);
         ring.pop();
         ++n;
@@ -153,6 +188,7 @@ int main(int argc, char** argv)
         else if (!std::strcmp(argv[i], "--seconds")) seconds = std::strtod(argv[i + 1], nullptr);
         else if (!std::strcmp(argv[i], "--producers")) producers = static_cast<unsigned>(std::strtoul(argv[i + 1], nullptr, 10));
         else if (!std::strcmp(argv[i], "--ring")) ring_bytes = static_cast<std::uint32_t>(std::strtoul(argv[i + 1], nullptr, 10));
+        else if (!std::strcmp(argv[i], "--self-test")) g_self_test = std::strtoul(argv[i + 1], nullptr, 10) != 0;
     }
     if (producers == 0 || producers > k_max_producers)
     {
@@ -278,6 +314,15 @@ int main(int argc, char** argv)
     if (attempted == 0)
     {
         fail("nothing attempted");
+    }
+    if (g_self_test)
+    {
+        std::printf("soak: self-test (one corrupted record copy) %s\n",
+                    g_self_test_detected ? "detected" : "NOT DETECTED");
+        if (!g_self_test_detected)
+        {
+            fail("self-test corruption not detected");
+        }
     }
     const std::uint64_t f = g_failures.load();
     std::printf("soak: %s (%" PRIu64 " integrity failures)\n", f ? "FAIL" : "PASS", f);
