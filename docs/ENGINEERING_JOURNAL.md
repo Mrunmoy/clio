@@ -78,16 +78,16 @@ In this commit (2026-12-07 evening, Sydney time):
 3. Watch the first GitHub Actions CI run of ci.yml on the branch and fix what fails there
    (apt package names, runner differences). flake.nix not evaluated (nixpkgs fetch blocked).
    tools/benchmark.sh not written yet.
-4. Docs: README, ARCHITECTURE, CONFIGURATION, capability matrix, KNOWN_LIMITATIONS, BUFFERING,
-   provenance (Elysium-derived code), SPECIFICATIONS; EVENT_FORMAT clarifications listed below.
+4. Docs written 2026-12-07: README, ARCHITECTURE, CONFIGURATION, CAPABILITIES, KNOWN_LIMITATIONS,
+   BUFFERING, PROVENANCE, SPECIFICATIONS, TESTING. Keep KNOWN_LIMITATIONS and CAPABILITIES in
+   step with results.
 5. Known gaps to report or fix: ARMv6-M atomics (`__atomic_*` calls on M0+ in core sync/logger;
    trace/metrics need CAS), journal sequence wrap, nano.specs + iostream link failure,
    device-side dictionary lookup only with alloc placement, no Cortex-A9 QEMU crash test,
    no hardware validation.
-6. EVENT_FORMAT clarifications pending: trace level 0 and metric/profile level 2; loss/session
-   use WARNING/NOTICE and module 0; loss counter 9 = undelivered; text bridge event_id; crash
-   kind-8 payload is `B` holding CLCR; placeholder escape `{{ }}`; no stream id in header;
-   counters are cumulative.
+6. EVENT_FORMAT clarifications: done 2026-12-07 (levels/modules per kind, stream model,
+   placeholders, bridge ids, cumulative loss counters, kind 8). Note: undelivered records are
+   folded into counter 5, there is no counter 9. No device-side kind-8 writer yet.
 7. Centralise config macros: CLIO_TRACE_MAX_DEPTH, CLIO_TRACE_MAX_CORES,
    CLIO_METRICS_MAX_BUCKETS, CLIO_METRICS_MAX_LABELS, CLIO_TRACESTATE_MAX_BYTES,
    CLIO_FLIGHT_RECORDER_CS_ONLY.
@@ -119,3 +119,10 @@ In this commit (2026-12-07 evening, Sydney time):
 - ClioInstall.cmake exports clio::<module>; tools/package.sh installs, builds
   tests/package_consumer via find_package(clio) and runs it (host-release passes), and writes
   dist/*.tar.gz + SHA256SUMS for host-release, arm-cortex-m4, aarch64-linux.
+
+### 2026-12-07 ~08:45 UTC
+- First GitHub Actions CI run (run 47781692872): libFuzzer smoke, host tools, Cortex-M/A +
+  QEMU, and package jobs passed on GitHub runners. Failures: rsyslogd interop (runner AppArmor
+  blocks reading the temp config; ci.yml now unloads the rsyslogd profile on the runner), and
+  host-clang build (missing <algorithm> includes in three tests; fixed).
+- EVENT_FORMAT.md clarified (see item 6). Docs set written (item 4).

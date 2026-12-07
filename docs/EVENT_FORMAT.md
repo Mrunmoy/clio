@@ -40,6 +40,20 @@ Levels: 0 TRACE, 1 DEBUG, 2 INFO, 3 NOTICE, 4 WARNING, 5 ERROR, 6 CRITICAL, 7 AL
 8 EMERGENCY. Mapping to RFC 5424 severity: EMERGENCY 0, ALERT 1, CRITICAL 2, ERROR 3, WARNING 4,
 NOTICE 5, INFO 6, DEBUG and TRACE 7.
 
+Level and module of records that are not log statements:
+
+| kind | level | module |
+|---|---|---|
+| 3 text (stdio, iostream, syslog bridges) | level of the source (stdout INFO, stderr/clog ERROR, syslog priority mapped) | the bridge's module |
+| 4 trace | 0 TRACE | the trace point's module |
+| 5 metric, 9 profile | 2 INFO | the metric's or scope's module |
+| 6 loss | 4 WARNING | 0 |
+| 7 session | 3 NOTICE | 0 |
+| 8 crash | 8 EMERGENCY | 0 |
+
+Module id 0 is never produced by the identity hash (see Identities), so it unambiguously marks
+records that belong to Clio itself.
+
 ### Sequence numbers
 
 Each logger assigns `sequence` with an atomic increment **before** reserving buffer space, so a
@@ -47,6 +61,11 @@ record rejected for lack of space leaves a gap. Host tools report gaps per (sess
 stream) as missing records. With several producers the order of sequence numbers can differ
 from buffer order by the number of concurrently preempted producers; tools sort within a bounded
 window before declaring a gap.
+
+The header carries no stream id. A capture holds the records of one logger per session (one
+sequence stream); a system with several loggers writes them to separate captures or starts a
+new session for each. Loss records take their sequence number from the same logger, so they
+appear in the stream they describe.
 
 ### Tagged arguments
 
@@ -99,7 +118,14 @@ Every enabled call site emits one entry into the ELF section `clio_dict`:
       signature (argc characters), field names (comma-separated argument text for events)
 ```
 
-Entries may be separated by alignment padding; readers scan for the magic. On targets the
+Entries may be separated by alignment padding; readers scan for the magic.
+
+Text placeholders: each `{}` in the text is replaced by the next argument, in order. `{{` and
+`}}` are literal braces. Readers show surplus arguments after the text and mark a placeholder
+without an argument as missing (expected when the record is flagged truncated).
+
+Bridge text records (kind 3) use one dictionary entry per (module, level): text `{}`, empty
+file name, line 0, signature `s`. Their event id is computed from those values like any other. On targets the
 section is placed with the `INFO` type (`cmake/clio_dict.ld`) so it occupies no target memory.
 Host tools extract it from the ELF; the dictionary is bound to a build by the GNU build-id note
 when present.
@@ -117,6 +143,11 @@ no time base; tools report sequence order only and never invent wall-clock times
 1 ring dropped (no space), 2 ring dropped (too large), 3 logger dropped, 4 truncated,
 5 sink dropped, 6 sink failed, 7 aborted reservations, 8 abandoned reservations. Counters saturate
 at 2^32-1 and never wrap; a saturated counter means "at least".
+
+Values are cumulative since the dispatcher (or logger) started, not deltas: a reader uses the
+latest value of each counter in a session. Records that the dispatcher popped while no sink was
+attached are counted under 5 (sink dropped). A loss record is emitted only while at least one
+sink is attached, so it is never itself lost to the same condition it reports.
 
 ## Trace record
 
@@ -164,6 +195,14 @@ invented end time.
   the last bucket's bound is the overflow bucket and carries `INT64_MAX`.
 
 `event_id` is the metric's dictionary identity (kind 5, text = metric name, unit in field names).
+
+## Crash record
+
+`kind = 8`. One argument, `B`, holding a complete crash record (magic `CLCR`, CRASH_FORMAT.md).
+Writers set `event_id = 0`, module 0 and level 8 EMERGENCY; readers accept any level. Crash
+records normally travel outside a capture (emergency store, hex text); this kind exists so one
+recovered after reset can be forwarded in-band. Version 0.1.0 has no device-side writer for it
+yet; the host tools read it (`clio crash` on a capture).
 
 ## Profile record
 
