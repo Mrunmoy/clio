@@ -50,6 +50,8 @@ inline constexpr std::uint32_t vecttbl = 1U << 1U, forced = 1U << 30U, debugevt 
 [[nodiscard]] bit_table cfsr_bits(arch_id a) noexcept;
 [[nodiscard]] bit_table hfsr_bits() noexcept;
 [[nodiscard]] bit_table abfsr_bits() noexcept;
+// Cortex-M7 ABFSR.AXIMTYPE (bits [9:8], valid when ABFSR.AXIM bit 3 is set; DDI 0489 4.3.13).
+[[nodiscard]] const char* abfsr_aximtype_text(std::uint32_t abfsr) noexcept;
 
 // ARMv7-A short-descriptor fault status FS[4:0] = {FSR[10], FSR[3:0]}.
 [[nodiscard]] constexpr std::uint8_t armv7a_fault_status(std::uint32_t fsr) noexcept

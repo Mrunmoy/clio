@@ -95,25 +95,26 @@ inline void st64(std::uint8_t* p, std::uint64_t v) noexcept
     return std::uint64_t{ld32(p)} | (std::uint64_t{ld32(p + 4)} << 32U);
 }
 
-// Decodes the control block from bytes (no atomics: used on snapshots and live regions alike).
-[[nodiscard]] inline stats read_control(const std::uint8_t* base) noexcept
+// Decodes the 48-byte control block from bytes (no atomics: used on snapshots and live regions
+// alike). `ctl` points to the start of the control block (`region + k_control_offset`).
+[[nodiscard]] inline stats read_control(const std::uint8_t* ctl) noexcept
 {
     stats s{};
-    const std::uint32_t head = ld32(base + c_head);
-    const std::uint32_t tw = ld32(base + c_trigger_word);
+    const std::uint32_t head = ld32(ctl + (c_head - k_control_offset));
+    const std::uint32_t tw = ld32(ctl + (c_trigger_word - k_control_offset));
     s.frozen = (head & k_head_frozen) != 0;
     s.in_flight = (head & k_head_inflight_mask) >> k_head_inflight_shift;
     s.reason = static_cast<trigger_reason>(tw & 0xFFU);
     s.trigger_level = static_cast<std::uint8_t>(tw >> 8U);
     s.freeze_cause = static_cast<trigger_reason>((tw >> 16U) & 0xFFU);
-    s.trigger_sequence = ld32(base + c_trigger_seq);
-    s.trigger_code = ld32(base + c_trigger_code);
-    s.triggers = ld32(base + c_triggers);
-    s.committed = ld32(base + c_committed);
-    s.dropped = ld32(base + c_dropped);
-    s.failed_commits = ld32(base + c_failed);
-    s.next_sequence = ld32(base + c_next_seq);
-    s.freeze_sequence = ld32(base + c_freeze_seq);
+    s.trigger_sequence = ld32(ctl + (c_trigger_seq - k_control_offset));
+    s.trigger_code = ld32(ctl + (c_trigger_code - k_control_offset));
+    s.triggers = ld32(ctl + (c_triggers - k_control_offset));
+    s.committed = ld32(ctl + (c_committed - k_control_offset));
+    s.dropped = ld32(ctl + (c_dropped - k_control_offset));
+    s.failed_commits = ld32(ctl + (c_failed - k_control_offset));
+    s.next_sequence = ld32(ctl + (c_next_seq - k_control_offset));
+    s.freeze_sequence = ld32(ctl + (c_freeze_seq - k_control_offset));
     return s;
 }
 

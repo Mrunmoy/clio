@@ -36,8 +36,27 @@ std::uint32_t ld32(const std::uint8_t* p) noexcept
 }
 constexpr std::uint32_t align_up(std::uint32_t v, std::uint32_t a) noexcept
 {
-    return (v + a - 1U) / a * a;
+    return static_cast<std::uint32_t>((std::uint64_t{v} + std::uint64_t{a} - 1ULL) /
+                                      std::uint64_t{a} * std::uint64_t{a});
 }
+
+struct busy_guard
+{
+    std::atomic<bool>& flag;
+    explicit busy_guard(std::atomic<bool>& f) noexcept
+        : flag(f)
+    {
+        flag.store(true, std::memory_order_relaxed);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+    }
+    ~busy_guard() noexcept
+    {
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        flag.store(false, std::memory_order_relaxed);
+    }
+    busy_guard(const busy_guard&) = delete;
+    busy_guard& operator=(const busy_guard&) = delete;
+};
 
 // Block header field offsets.
 constexpr std::size_t b_magic = 0;
@@ -77,8 +96,8 @@ std::uint32_t journal::max_payload() const noexcept
 
 status journal::setup(const config& cfg) noexcept
 {
-    m_mounted = false;
-    m_busy = false;
+    m_mounted.store(false, std::memory_order_relaxed);
+    std::atomic_signal_fence(std::memory_order_seq_cst);
     const geometry g = m_storage.geom();
     if (cfg.journal_id == 0 || g.read_size == 0 || g.program_size == 0 || g.erase_size == 0 ||
         (g.program_size % g.read_size) != 0 || (g.erase_size % g.program_size) != 0 ||
@@ -337,39 +356,46 @@ journal::walk_result journal::walk_block(std::uint32_t idx, const block_header& 
     }
 }
 
-status journal::open_block(std::uint32_t idx) noexcept
+status journal::open_block(std::uint32_t idx, bool already_erased) noexcept
 {
     const std::uint32_t base = block_addr(idx);
     status st = status::ok;
-    if (m_geom.erase_required)
+    if (!already_erased)
     {
-        ++m_stats.erases;
-        st = m_storage.erase(base);
-    }
-    else
-    {
-        // Block device: overwrite the block with the erased value so stale data from the previous
-        // use can never be read as free space or records. The header goes first in this wipe.
-        std::memset(m_cfg.scratch.data, m_geom.erased_value, m_scratch_len);
-        for (std::uint32_t off = 0; off < m_geom.erase_size && st == status::ok;
-             off += m_scratch_len)
+        if (m_geom.erase_required)
         {
-            std::uint32_t len = m_geom.erase_size - off;
-            if (len > m_scratch_len)
-            {
-                len = m_scratch_len;
-            }
-            st = m_storage.program(base + off, m_cfg.scratch.data, len);
+            ++m_stats.erases;
+            st = m_storage.erase(base);
         }
-        ++m_stats.erases;
-    }
-    m_cur_open = false;
-    if (st != status::ok)
-    {
-        return st;
+        else
+        {
+            // Block device: overwrite the block with the erased value so stale data from the
+            // previous use can never be read as free space or records. The header goes first in
+            // this wipe.
+            std::memset(m_cfg.scratch.data, m_geom.erased_value, m_scratch_len);
+            for (std::uint32_t off = 0; off < m_geom.erase_size && st == status::ok;
+                 off += m_scratch_len)
+            {
+                std::uint32_t len = m_geom.erase_size - off;
+                if (len > m_scratch_len)
+                {
+                    len = m_scratch_len;
+                }
+                st = m_storage.program(base + off, m_cfg.scratch.data, len);
+            }
+            ++m_stats.erases;
+        }
+        if (st != status::ok)
+        {
+            if (m_cur_open)
+            {
+                m_pos = m_geom.erase_size;
+            }
+            return st;
+        }
     }
     std::uint8_t h[k_block_header_size] = {};
-    const std::uint32_t bseq = m_next_bseq++;
+    const std::uint32_t bseq = m_next_bseq;
     st32(h + b_magic, k_block_magic);
     st16(h + b_version, k_layout_version);
     st16(h + b_size, static_cast<std::uint16_t>(k_block_header_size));
@@ -382,8 +408,13 @@ status journal::open_block(std::uint32_t idx) noexcept
     st = program_stream(base, h, sizeof(h), nullptr, 0);
     if (st != status::ok)
     {
+        if (m_cur_open)
+        {
+            m_pos = m_geom.erase_size;
+        }
         return st;
     }
+    m_next_bseq = bseq + 1U;
     m_cur = idx;
     m_cur_bseq = bseq;
     m_pos = m_hsize;
@@ -431,7 +462,12 @@ status journal::write_record(bytes_view payload) noexcept
 
 status journal::append_impl(bytes_view payload, bool emergency) noexcept
 {
-    if (!m_mounted)
+    if (emergency && m_busy.load(std::memory_order_relaxed))
+    {
+        ++m_stats.rejected;
+        return status::busy;
+    }
+    if (!m_mounted.load(std::memory_order_relaxed))
     {
         ++m_stats.rejected;
         return status::detached;
@@ -448,19 +484,15 @@ status journal::append_impl(bytes_view payload, bool emergency) noexcept
             ++m_stats.rejected;
             return status::unsupported;
         }
-        if (m_busy)
-        {
-            ++m_stats.rejected;
-            return status::busy;
-        }
+        std::atomic_signal_fence(std::memory_order_acquire);
     }
     ++m_stats.accepted;
-    m_busy = true;
+    busy_guard guard(m_busy);
     status st = status::ok;
     const std::uint32_t fp = footprint(static_cast<std::uint32_t>(payload.size));
     if (!m_cur_open || m_pos + fp > m_geom.erase_size)
     {
-        if (emergency && m_geom.erase_required)
+        if (emergency)
         {
             st = status::no_space;
         }
@@ -476,8 +508,7 @@ status journal::append_impl(bytes_view payload, bool emergency) noexcept
     if (st == status::ok && emergency)
     {
         ++m_stats.written;
-        m_busy = false;
-        return sync();
+        return sync_locked();
     }
     if (st == status::ok)
     {
@@ -487,7 +518,6 @@ status journal::append_impl(bytes_view payload, bool emergency) noexcept
     {
         ++m_stats.write_failed;
     }
-    m_busy = false;
     return st;
 }
 
@@ -501,12 +531,8 @@ status journal::append_emergency(bytes_view payload) noexcept
     return append_impl(payload, true);
 }
 
-status journal::sync() noexcept
+status journal::sync_locked() noexcept
 {
-    if (!m_mounted)
-    {
-        return status::detached;
-    }
     const status st = m_storage.sync();
     if (st == status::ok && m_stats.has_written)
     {
@@ -514,6 +540,16 @@ status journal::sync() noexcept
         m_stats.has_durable = true;
     }
     return st;
+}
+
+status journal::sync() noexcept
+{
+    if (!m_mounted.load(std::memory_order_relaxed))
+    {
+        return status::detached;
+    }
+    busy_guard guard(m_busy);
+    return sync_locked();
 }
 
 status journal::wipe_all() noexcept
@@ -548,6 +584,7 @@ status journal::wipe_all() noexcept
 
 status journal::format(const config& cfg) noexcept
 {
+    busy_guard guard(m_busy);
     status st = setup(cfg);
     if (st != status::ok)
     {
@@ -558,39 +595,50 @@ status journal::format(const config& cfg) noexcept
     st = wipe_all();
     if (st == status::ok)
     {
-        st = open_block(0);
+        st = open_block(0, true);
     }
     if (st == status::ok)
     {
         st = m_storage.sync();
     }
     m_stats.next_sequence = m_next_seq;
-    m_mounted = st == status::ok;
+    if (st == status::ok)
+    {
+        std::atomic_signal_fence(std::memory_order_release);
+        m_mounted.store(true, std::memory_order_relaxed);
+    }
     return st;
 }
 
 status journal::clear() noexcept
 {
-    if (!m_mounted)
+    if (!m_mounted.load(std::memory_order_relaxed))
     {
         return status::detached;
     }
-    m_mounted = false;
+    busy_guard guard(m_busy);
+    m_mounted.store(false, std::memory_order_relaxed);
+    std::atomic_signal_fence(std::memory_order_seq_cst);
     status st = wipe_all();
     if (st == status::ok)
     {
-        st = open_block(0);
+        st = open_block(0, true);
     }
     if (st == status::ok)
     {
         st = m_storage.sync();
     }
-    m_mounted = st == status::ok;
+    if (st == status::ok)
+    {
+        std::atomic_signal_fence(std::memory_order_release);
+        m_mounted.store(true, std::memory_order_relaxed);
+    }
     return st;
 }
 
 status journal::mount(const config& cfg) noexcept
 {
+    busy_guard guard(m_busy);
     status st = setup(cfg);
     if (st != status::ok)
     {
@@ -631,7 +679,8 @@ status journal::mount(const config& cfg) noexcept
         m_next_seq = 0;
         m_next_bseq = 1;
         m_stats.next_sequence = 0;
-        m_mounted = true;
+        std::atomic_signal_fence(std::memory_order_release);
+        m_mounted.store(true, std::memory_order_relaxed);
         return status::ok;
     }
 
@@ -661,7 +710,8 @@ status journal::mount(const config& cfg) noexcept
         ++m_stats.sealed_blocks;
     }
     m_stats.next_sequence = m_next_seq;
-    m_mounted = true;
+    std::atomic_signal_fence(std::memory_order_release);
+    m_mounted.store(true, std::memory_order_relaxed);
     return status::ok;
 }
 
@@ -719,7 +769,7 @@ void count_incomplete(void* ctx) noexcept
 status journal::for_each(mutable_bytes payload_buf, record_visitor visit, void* ctx,
                          enumerate_summary* summary) noexcept
 {
-    if (!m_mounted)
+    if (!m_mounted.load(std::memory_order_relaxed))
     {
         return status::detached;
     }
@@ -798,7 +848,12 @@ bool export_record(void* ctx, const record_info&, bytes_view payload) noexcept
 status journal::export_capture(mutable_bytes payload_buf, mutable_bytes frame_buf, byte_sink sink,
                                void* ctx) noexcept
 {
-    if (sink == nullptr || frame_buf.data == nullptr)
+    if (!m_mounted.load(std::memory_order_relaxed))
+    {
+        return status::detached;
+    }
+    if (sink == nullptr || frame_buf.data == nullptr || payload_buf.data == nullptr ||
+        payload_buf.size < max_payload())
     {
         return status::invalid_argument;
     }

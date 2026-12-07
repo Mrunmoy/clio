@@ -30,7 +30,8 @@ armv7a_entry entry(fault_kind k, std::uint32_t lr, std::uint32_t spsr)
     e.sp_mode = 0x60100000U;
     e.lr_mode = 0x60001235U;
     e.spsr_mode = 0x600001D3U;
-    e.kind = static_cast<std::uint32_t>(k);
+    e.kind = static_cast<std::uint8_t>(k);
+    e.banked_valid = 1;
     return e;
 }
 
@@ -96,14 +97,30 @@ TEST(Armv7a, BankedRegistersOfInterruptedMode)
     decode_armv7a(u, {}, ru);
     EXPECT_EQ(regs(ru).count(reg_a::spsr), 0U);
 
-    // Unreadable mode (stub stored 0): partial registers, no SP.
+    // Unreadable mode (banked_valid == 0): partial registers, no SP.
     armv7a_entry x = entry(fault_kind::data_abort, 0x60001008U, 0x600001DAU);
     x.sp_mode = 0;
+    x.banked_valid = 0;
     fault_report rx;
     decode_armv7a(x, {}, rx);
     EXPECT_NE(rx.flags & flag::registers_partial, 0);
     EXPECT_FALSE(rx.sp_valid);
     EXPECT_EQ(regs(rx).count(reg_a::sp), 0U);
+
+    // Valid banked read with legitimate NULL SP (sp_mode == 0, banked_valid == 1):
+    // must NOT be treated as partial and must record SP=0 and LR.
+    armv7a_entry z = entry(fault_kind::data_abort, 0x60001008U, k_svc_arm);
+    z.sp_mode = 0;
+    z.banked_valid = 1;
+    fault_report rz;
+    decode_armv7a(z, {}, rz);
+    EXPECT_EQ(rz.flags & flag::registers_partial, 0);
+    EXPECT_TRUE(rz.sp_valid);
+    EXPECT_EQ(rz.sp, 0U);
+    auto mz = regs(rz);
+    ASSERT_EQ(mz.count(reg_a::sp), 1U);
+    EXPECT_EQ(mz[reg_a::sp], 0U);
+    EXPECT_EQ(mz[reg_a::lr], 0x60001235U);
 }
 
 TEST(Armv7a, FarRecordedOnlyWhenValidForStatus)

@@ -537,3 +537,61 @@ TEST(flight_recorder, critical_section_policy_is_used_and_balanced)
     ASSERT_FALSE(d.records.empty());
     EXPECT_EQ(d.records.back().sequence, 49U);
 }
+
+TEST(flight_recorder, snapshot_returns_busy_while_producers_in_flight)
+{
+    region_buffer region(fr::region_size(512));
+    fr::recorder rec;
+    ASSERT_EQ(rec.format(region.bytes(), fr::config{}), status::ok);
+
+    fr::reservation r{};
+    ASSERT_EQ(rec.reserve(16, r), status::ok);
+    const std::vector<std::uint8_t> p = payload_of(9, 16);
+    ASSERT_EQ(rec.write(r, p.data(), p.size()), status::ok);
+    EXPECT_EQ(rec.get_stats().in_flight, 1U);
+
+    // Freeze while reservation is still open.
+    ASSERT_TRUE(rec.freeze());
+    std::vector<std::uint8_t> out(fr::region_size(512));
+    std::size_t n = 0;
+    // Must return busy while in_flight > 0.
+    EXPECT_EQ(rec.snapshot(clio::mutable_bytes{out.data(), out.size()}, n), status::busy);
+    EXPECT_EQ(n, 0U);
+
+    // Committing after freeze fails with disabled and decrements in_flight.
+    EXPECT_EQ(rec.commit(r), status::disabled);
+    EXPECT_EQ(rec.get_stats().in_flight, 0U);
+
+    // Now snapshot succeeds.
+    ASSERT_EQ(rec.snapshot(clio::mutable_bytes{out.data(), out.size()}, n), status::ok);
+    EXPECT_EQ(n, fr::region_size(512));
+}
+
+TEST(flight_recorder, reserve_crc_computed_from_local_metadata_and_fault_trigger_saturates)
+{
+    region_buffer region(fr::region_size(512));
+    fr::recorder rec;
+    ASSERT_EQ(rec.format(region.bytes(), fr::config{}), status::ok);
+
+    // Verify reserve() computes CRC from local (seq, len) rather than re-reading region memory.
+    fr::reservation r{};
+    ASSERT_EQ(rec.reserve(12, r), status::ok);
+    const std::uint32_t nonce = rd32(region.data() + 12);
+    std::uint8_t expected_meta[8] = {};
+    expected_meta[0] = static_cast<std::uint8_t>(r.sequence);
+    expected_meta[4] = 12U;
+    EXPECT_EQ(r.crc, ref_crc32(expected_meta, sizeof(expected_meta), nonce));
+    rec.abort(r);
+
+    // Verify freeze_from_fault() increments c_triggers and saturates cleanly at UINT32_MAX.
+    rec.freeze_from_fault(0x10);
+    rec.freeze_from_fault(0x20);
+    EXPECT_EQ(rec.get_stats().triggers, 1U);
+    // Set c_triggers (offset 228) to 0xFFFFFFFF and call freeze_from_fault again.
+    region.data()[228] = 0xFF;
+    region.data()[229] = 0xFF;
+    region.data()[230] = 0xFF;
+    region.data()[231] = 0xFF;
+    rec.freeze_from_fault(0x30);
+    EXPECT_EQ(rec.get_stats().triggers, 0xFFFFFFFFU);
+}

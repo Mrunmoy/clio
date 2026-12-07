@@ -28,7 +28,7 @@ void decode_armv7a(armv7a_entry& e, const armv7a_fault_regs& regs, fault_report&
     out.kind = kind;
     out.pc = pc;
     const std::uint32_t mode = e.spsr & 0x1FU;
-    const bool banked = e.sp_mode != 0;
+    const bool banked = e.banked_valid != 0;
     std::uint8_t flags = flag::frame_valid;
     out.add_register(reg_a::pc, pc);
     if (banked)

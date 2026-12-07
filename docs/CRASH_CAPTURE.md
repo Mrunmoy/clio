@@ -66,12 +66,22 @@ Callbacks in `capture_config` (`on_crash`, `stack_bounds`, `context_name`, `free
    `on_crash`) and `install(&cfg)`.
 5. `on_crash` returns `true` only after editing `report->frame` so that resuming is meaningful (for
    example an RTOS that redirects the stacked PC of a killed task); `false` makes the stub halt in
-   a `wfi` loop. Typical policies: reset (`AIRCR.SYSRESETREQ`), kill the task, or halt for a
-   debugger.
+   a `wfi` loop. When `handle_fault()` returns `true`, the target glue clears sticky hardware fault
+   status registers before returning (`CFSR`/`HFSR` W1C and Cortex-M7 `ABFSR` on Cortex-M;
+   `DFSR`/`IFSR` on Cortex-A9) so a recovered fault does not masquerade as a live fault later.
+   Typical policies: reset (`AIRCR.SYSRESETREQ`), kill the task, or halt for a debugger.
+6. **MPU (`HFNMIENA=0`)**: When enabling the Cortex-M MPU, leave `MPU_CTRL.HFNMIENA = 0` (matching
+   Elysium's `mpu.cpp`) so the MPU is disabled during HardFault and NMI; otherwise a restrictive
+   region map can fault the crash handler itself while accessing retained RAM or the polled UART.
+7. **D-cache cleaning**: On targets with a write-back D-cache (e.g. Cortex-M7, Cortex-A9), either
+   place the retained `emergency_store` in a non-cacheable / write-through MPU/MMU region, or clean
+   the store's address range to the Point of Coherency inside `on_crash` before requesting a warm
+   reset so the published record is committed to RAM.
 
 ARMv7-A: point the undefined, prefetch-abort and data-abort vectors at the three stubs; startup
 must give ABT and UND modes their own stacks (>= 1.5 KiB, 8-byte aligned). The stubs never write
-to the faulting stack. On resume they return to `armv7a_entry::resume_pc` with `entry.spsr`.
+to the faulting stack. On resume they clear `DFSR`/`IFSR` and return to `armv7a_entry::resume_pc`
+with `entry.spsr`.
 
 Stack budget: `handle_fault()` uses about 1 KiB (the `fault_report` is about 500 bytes; with no
 free slot a 256-byte fallback record buffer is added).
@@ -265,7 +275,8 @@ dump markers and line formats (kept for tool compatibility).
 | `test/kernel/test_crash_dump.cpp` | `tests/test_output.cpp` (`DumpTest`) and the other test files | same assertions on the text, driven through the real decode path instead of mocks of arch functions and `setjmp`/`longjmp` around `board_fault_blink` |
 | `docs/design/CrashDump.md` | this file | |
 | `tools/crash_monitor.py` | unchanged (Elysium) | compatibility kept and verified |
-| `kernel/src/arch/*/arch.cpp` recoverable-fault helpers, `docs/design/phase-58-a9-fault-restart.md` | not ported | OS policy; `on_crash` receives `report->frame` (`cortex_m_entry*`, `armv7a_entry*`) to implement it |
+| `kernel/src/arch/*/arch.cpp` (`clear_recoverable_fault_status`), `docs/design/phase-58-a9-fault-restart.md` | `arch/cortex_m_target.cpp`, `arch/armv7a_target.cpp` | sticky fault-status clearing on resume (`CFSR`/`HFSR`/`ABFSR` on Cortex-M, `DFSR`/`IFSR` on Cortex-A9) ported; task-kill / scheduler-restart policy stays in `on_crash` (`report->frame`) |
+| `kernel/src/arch/cortex-m*/mpu.cpp` (`HFNMIENA=0`) | Integration note above | MPU configuration belongs to the OS/application; `HFNMIENA=0` requirement documented |
 
 ## Elysium assumptions found wrong or fragile
 

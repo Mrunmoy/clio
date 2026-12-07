@@ -84,6 +84,18 @@ bit_table abfsr_bits() noexcept
     return table(k_abfsr);
 }
 
+const char* abfsr_aximtype_text(std::uint32_t abfsr) noexcept
+{
+    switch ((abfsr >> 8U) & 0x3U)
+    {
+        case 0: return "OKAY";
+        case 1: return "EXOKAY";
+        case 2: return "SLVERR";
+        case 3: return "DECERR";
+        default: return nullptr;
+    }
+}
+
 const char* armv7a_fault_status_text(std::uint8_t fs, bool data) noexcept
 {
     switch (fs)

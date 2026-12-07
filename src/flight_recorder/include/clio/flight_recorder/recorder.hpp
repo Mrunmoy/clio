@@ -196,7 +196,7 @@ private:
     std::uint32_t fetch_add(std::size_t off, std::uint32_t v) noexcept;
     std::uint32_t fetch_or(std::size_t off, std::uint32_t v) noexcept;
     bool cas(std::size_t off, std::uint32_t& expected, std::uint32_t desired) noexcept;
-    void saturating_add(std::size_t off) noexcept;
+    void saturating_add(std::size_t off, bool bounded = false) noexcept;
     [[nodiscard]] std::uint32_t load(std::size_t off) const noexcept;
     void store(std::size_t off, std::uint32_t v) noexcept;
 

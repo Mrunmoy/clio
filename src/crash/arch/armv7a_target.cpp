@@ -27,5 +27,14 @@ extern "C" int clio_crash_armv7a_fault(clio::crash::armv7a_entry* e) noexcept
     }
     decode_armv7a(*e, fr, r);
     r.frame = e;
-    return handle_fault(r) ? 1 : 0;
+    const bool resume = handle_fault(r);
+    if (resume)
+    {
+        // DDI 0406C B3.13.3: clear DFSR (c5/c0/0) and IFSR (c5/c0/1) before resuming.
+        const std::uint32_t zero = 0;
+        __asm volatile("mcr p15, 0, %0, c5, c0, 0" ::"r"(zero) : "memory");
+        __asm volatile("mcr p15, 0, %0, c5, c0, 1" ::"r"(zero) : "memory");
+        __asm volatile("isb" ::: "memory");
+    }
+    return resume ? 1 : 0;
 }

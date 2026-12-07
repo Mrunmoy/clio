@@ -23,6 +23,7 @@
 
 #include "clio/core/types.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -137,7 +138,7 @@ public:
     status append(bytes_view payload) noexcept;
     status sync() noexcept;
     // Fault-context append: unsupported unless the backend is emergency_safe; never erases;
-    // busy if an append() was interrupted; no_space if the current block is full on flash.
+    // busy if another operation was interrupted; no_space if the current block is full.
     status append_emergency(bytes_view payload) noexcept;
 
     // `payload_buf` must hold max_payload() bytes.
@@ -150,7 +151,7 @@ public:
 
     [[nodiscard]] bool mounted() const noexcept
     {
-        return m_mounted;
+        return m_mounted.load(std::memory_order_relaxed);
     }
     [[nodiscard]] std::uint32_t max_payload() const noexcept;
     [[nodiscard]] stats get_stats() const noexcept
@@ -194,9 +195,10 @@ private:
     bool read_block_header(std::uint32_t idx, block_header& out) noexcept;
     walk_result walk_block(std::uint32_t idx, const block_header& h,
                            const walk_hooks& hooks) noexcept;
-    status open_block(std::uint32_t idx) noexcept;
+    status open_block(std::uint32_t idx, bool already_erased = false) noexcept;
     status write_record(bytes_view payload) noexcept;
     status append_impl(bytes_view payload, bool emergency) noexcept;
+    status sync_locked() noexcept;
     status wipe_all() noexcept;
     [[nodiscard]] std::uint32_t footprint(std::uint32_t len) const noexcept;
     [[nodiscard]] std::uint32_t block_addr(std::uint32_t idx) const noexcept
@@ -217,8 +219,8 @@ private:
     std::uint32_t m_next_seq = 0;
     std::uint32_t m_next_bseq = 1;
     bool m_cur_open = false;
-    bool m_mounted = false;
-    bool m_busy = false;
+    std::atomic<bool> m_mounted{false};
+    std::atomic<bool> m_busy{false};
     stats m_stats{};
 };
 

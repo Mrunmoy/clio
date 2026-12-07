@@ -78,6 +78,16 @@ std::uint8_t add_stack_bounds(const capture_config& cfg, record_writer& w,
     if (!known)
     {
         const memory_region* reg = cfg.regions.find(r.sp, 1);
+        if (reg == nullptr && r.sp > 0)
+        {
+            // An empty full-descending stack starts at reg->base + reg->size (one past the last
+            // byte of RAM).
+            const memory_region* prev = cfg.regions.find(r.sp - 1U, 1);
+            if (prev != nullptr && prev->base + prev->size == r.sp)
+            {
+                reg = prev;
+            }
+        }
         if (reg == nullptr)
         {
             return 0;
@@ -124,16 +134,37 @@ std::uint8_t add_snapshot(const capture_config& cfg, record_writer& w,
         want = (room - 8) & ~std::size_t{3};
         truncated = flag::snapshot_truncated;
     }
+    const std::size_t pos_before = w.size();
     std::uint8_t* p = w.open(tlv::stack_snapshot, 8 + want);
     if (p == nullptr)
     {
         return flag::snapshot_truncated;
     }
     put64(p, r.snapshot_start);
-    if (cfg.regions.read(r.snapshot_start, p + 8, want))
+    std::size_t copied = 0;
+    while (copied < want)
     {
-        w.commit();
+        std::uint8_t chunk[32];
+        const std::size_t take = (want - copied) < sizeof chunk ? (want - copied) : sizeof chunk;
+        const bool ok = cfg.regions.read(r.snapshot_start + copied, chunk, take);
+        std::atomic_signal_fence(std::memory_order_acquire);
+        if ((w.flags() & flag::nested) != 0 && w.size() != pos_before)
+        {
+            // A nested fault committed a nested_fault TLV at pos_before while this TLV was open.
+            // Abort without overwriting the committed TLV or committing this open TLV.
+            return flag::snapshot_truncated;
+        }
+        if (!ok)
+        {
+            return truncated;
+        }
+        for (std::size_t i = 0; i < take; ++i)
+        {
+            p[8 + copied + i] = chunk[i];
+        }
+        copied += take;
     }
+    w.commit();
     return truncated;
 }
 

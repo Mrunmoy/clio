@@ -322,7 +322,18 @@ void decode_section(emitter& e, const summary& s) noexcept
         }
         if (s.have_st[fsr_m::abfsr])
         {
-            decode_bits(e, abfsr_bits(), s.st[fsr_m::abfsr], s);
+            const std::uint32_t abfsr = s.st[fsr_m::abfsr];
+            decode_bits(e, abfsr_bits(), abfsr, s);
+            if ((abfsr & (1U << 3U)) != 0)
+            {
+                const char* axim = abfsr_aximtype_text(abfsr);
+                if (axim != nullptr)
+                {
+                    e.str("  -> AXIMTYPE: ");
+                    e.str(axim);
+                    e.nl();
+                }
+            }
         }
         return;
     }
@@ -440,6 +451,59 @@ void flags_text(emitter& e, std::uint8_t f) noexcept
         e.ch(')');
     }
 }
+void walk_validated_registers(bytes_view record, std::uint16_t length, register_printer& rp) noexcept
+{
+    const std::size_t end = static_cast<std::size_t>(length) - k_crc_size;
+    std::size_t pos = k_header_size;
+    while (pos + k_tlv_header_size <= end)
+    {
+        const std::uint8_t type = record.data[pos];
+        const std::uint16_t len = static_cast<std::uint16_t>(
+            record.data[pos + 1] | (static_cast<std::uint16_t>(record.data[pos + 2]) << 8U));
+        pos += k_tlv_header_size;
+        if (type == static_cast<std::uint8_t>(tlv::registers))
+        {
+            const std::uint8_t* v = record.data + pos;
+            for (std::size_t i = 0; i + 9 <= len; i += 9)
+            {
+                std::uint64_t val = 0;
+                for (unsigned b = 0; b < 8; ++b)
+                {
+                    val |= static_cast<std::uint64_t>(v[i + 1 + b]) << (8U * b);
+                }
+                rp.on_register(v[i], val);
+            }
+        }
+        pos += len;
+    }
+}
+
+void walk_validated_status(bytes_view record, std::uint16_t length, status_printer& sp) noexcept
+{
+    const std::size_t end = static_cast<std::size_t>(length) - k_crc_size;
+    std::size_t pos = k_header_size;
+    while (pos + k_tlv_header_size <= end)
+    {
+        const std::uint8_t type = record.data[pos];
+        const std::uint16_t len = static_cast<std::uint16_t>(
+            record.data[pos + 1] | (static_cast<std::uint16_t>(record.data[pos + 2]) << 8U));
+        pos += k_tlv_header_size;
+        if (type == static_cast<std::uint8_t>(tlv::fault_status))
+        {
+            const std::uint8_t* v = record.data + pos;
+            for (std::size_t i = 0; i + 5 <= len; i += 5)
+            {
+                std::uint32_t val = 0;
+                for (unsigned b = 0; b < 4; ++b)
+                {
+                    val |= static_cast<std::uint32_t>(v[i + 1 + b]) << (8U * b);
+                }
+                sp.on_fault_status(v[i], val);
+            }
+        }
+        pos += len;
+    }
+}
 } // namespace
 
 std::size_t write_text(bytes_view record, const emergency_output& out) noexcept
@@ -490,11 +554,11 @@ std::size_t write_text(bytes_view record, const emergency_output& out) noexcept
         e.str("Registers:");
         e.nl();
         register_printer rp(e, s.h.arch);
-        (void)parse(record, rp);
+        walk_validated_registers(record, s.h.length, rp);
         e.str("Fault Status:");
         e.nl();
         status_printer sp(e, s.h.arch);
-        (void)parse(record, sp);
+        walk_validated_status(record, s.h.length, sp);
         e.str("Decoded:");
         e.nl();
         decode_section(e, s);

@@ -101,6 +101,29 @@ TEST(flight_recorder_recovery, corrupt_primary_header_restored_from_backup)
     EXPECT_EQ(decode(after.view()).records, f.before);
 }
 
+TEST(flight_recorder_recovery, corrupt_backup_header_restored_from_primary)
+{
+    filled f;
+    fill(f, 30);
+    region_buffer after = f.region.copy();
+    after.data()[96 + 10] ^= 0x40; // corrupt capacity byte in Copy B
+    fr::recorder rec2;
+    fr::attach_result ar{};
+    ASSERT_EQ(rec2.attach(after.bytes(), &ar), status::ok);
+    EXPECT_TRUE(ar.header_repaired);
+    EXPECT_EQ(std::memcmp(after.data(), after.data() + 96, 96), 0);
+    EXPECT_EQ(decode(after.view()).records, f.before);
+
+    // Subsequent corruption of Copy A must now still recover from the repaired Copy B.
+    after.data()[10] ^= 0x80;
+    fr::recorder rec3;
+    fr::attach_result ar3{};
+    ASSERT_EQ(rec3.attach(after.bytes(), &ar3), status::ok);
+    EXPECT_TRUE(ar3.header_repaired);
+    EXPECT_EQ(std::memcmp(after.data(), after.data() + 96, 96), 0);
+    EXPECT_EQ(decode(after.view()).records, f.before);
+}
+
 TEST(flight_recorder_recovery, both_headers_corrupt_is_reported_and_untouched)
 {
     filled f;

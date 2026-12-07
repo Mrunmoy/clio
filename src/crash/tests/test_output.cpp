@@ -294,7 +294,8 @@ TEST_F(DumpTest, HexTransportRoundTrips)
 TEST_F(DumpTest, Armv7aDecodedSection)
 {
     armv7a_entry e{};
-    e.kind = static_cast<std::uint32_t>(fault_kind::data_abort);
+    e.kind = static_cast<std::uint8_t>(fault_kind::data_abort);
+    e.banked_valid = 1;
     e.lr_exc = 0x60001008U;
     e.spsr = 0x600001D3U;
     armv7a_fault_regs fr;
@@ -308,4 +309,22 @@ TEST_F(DumpTest, Armv7aDecodedSection)
     EXPECT_TRUE(has("  -> DFSR: Alignment fault (write)"));
     EXPECT_TRUE(has("  -> DFAR: 60200001\r\n"));
     EXPECT_TRUE(has("Fault address: 60200001 (DFAR)"));
+}
+
+TEST_F(DumpTest, CortexM7AbfsrAximTypeDecoded)
+{
+    EXPECT_STREQ(abfsr_aximtype_text(0U << 8U), "OKAY");
+    EXPECT_STREQ(abfsr_aximtype_text(1U << 8U), "EXOKAY");
+    EXPECT_STREQ(abfsr_aximtype_text(2U << 8U), "SLVERR");
+    EXPECT_STREQ(abfsr_aximtype_text(3U << 8U), "DECERR");
+
+    fault_report r;
+    r.arch = arch_id::armv7em;
+    r.kind = fault_kind::busfault;
+    r.add_register(reg_m::pc, 0x08001000U);
+    r.add_status(fsr_m::abfsr, (1U << 3U) | (2U << 8U)); // AXIM + SLVERR
+    handle_fault(r);
+    EXPECT_TRUE(has("  ABFSR: 00000208"));
+    EXPECT_TRUE(has("  -> AXIM: Asynchronous fault on AXIM"));
+    EXPECT_TRUE(has("  -> AXIMTYPE: SLVERR"));
 }

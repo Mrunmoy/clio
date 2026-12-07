@@ -91,7 +91,7 @@ status parse_region(bytes_view region, region_info& out) noexcept
     out.clock.counter_bits = h[h_clock_bits];
     out.clock.frequency_hz = ld64(h + h_clock_freq);
     out.clock.uncertainty_ns = ld32(h + h_clock_uncertainty);
-    out.control = read_control(region.data);
+    out.control = read_control(region.data + k_control_offset);
     return status::ok;
 }
 

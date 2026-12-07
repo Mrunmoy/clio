@@ -86,5 +86,23 @@ extern "C" int clio_crash_cortex_m_fault(clio::crash::cortex_m_entry* e) noexcep
     decode_cortex_m(k_arch, *e, &fr, cfg != nullptr ? cfg->regions : region_list{}, r);
 #endif
     r.frame = e;
-    return handle_fault(r) ? 1 : 0;
+    const bool resume = handle_fault(r);
+#if !defined(__ARM_ARCH_6M__)
+    if (resume)
+    {
+        // Sticky SCB fault status bits are W1C; clear the captured bits before resuming so a
+        // recovered fault does not look like a live fault on later inspection or faults.
+        // Cortex-M7 ABFSR is cleared by writing 0 (DDI 0489 4.3.13).
+        reg(k_cfsr) = fr.cfsr;
+        reg(k_hfsr) = fr.hfsr;
+#if !defined(CLIO_CRASH_NO_ABFSR)
+        if (fr.has_abfsr)
+        {
+            reg(k_abfsr) = 0U;
+        }
+#endif
+        __asm volatile("dsb\n\tisb" ::: "memory");
+    }
+#endif
+    return resume ? 1 : 0;
 }

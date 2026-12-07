@@ -3,8 +3,13 @@
 
 #include "clio/crash/posix.hpp"
 
+#include <sched.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <signal.h>
@@ -20,6 +25,25 @@ constexpr std::size_t k_signal_count = sizeof k_signals / sizeof k_signals[0];
 struct sigaction s_previous[k_signal_count];
 bool s_installed = false;
 
+struct slot_guard
+{
+    std::atomic<std::uintptr_t> owner{0};
+    std::atomic<std::uint32_t> depth{0};
+};
+slot_guard s_slot_guards[emergency_store::k_max_cores];
+
+std::uintptr_t current_thread_token() noexcept
+{
+#if defined(__linux__)
+    const long tid = ::syscall(SYS_gettid);
+    if (tid > 0)
+    {
+        return static_cast<std::uintptr_t>(tid);
+    }
+#endif
+    return static_cast<std::uintptr_t>(::getpid());
+}
+
 void on_signal(int sig, siginfo_t* info, void* uc)
 {
     const int saved_errno = errno;
@@ -31,14 +55,45 @@ void on_signal(int sig, siginfo_t* info, void* uc)
         r.core = cfg->context.core_id(cfg->context.ctx);
     }
     r.frame = uc;
-    const bool resume = handle_fault(r);
+
+    bool resume = false;
+    if (r.core < emergency_store::k_max_cores)
+    {
+        const std::uintptr_t me = current_thread_token();
+        slot_guard& g = s_slot_guards[r.core];
+        bool have_slot = false;
+        // Serialize concurrent crashes from different threads onto the same core slot while
+        // allowing same-thread nested signals to re-enter handle_fault() as depth 1.
+        for (unsigned attempt = 0; attempt < 10000U; ++attempt)
+        {
+            std::uintptr_t expected = 0;
+            if (g.owner.compare_exchange_strong(expected, me, std::memory_order_acq_rel,
+                                                std::memory_order_acquire) ||
+                expected == me)
+            {
+                have_slot = true;
+                break;
+            }
+            ::sched_yield();
+        }
+        if (have_slot)
+        {
+            g.depth.fetch_add(1U, std::memory_order_relaxed);
+            resume = handle_fault(r);
+            if (g.depth.fetch_sub(1U, std::memory_order_acq_rel) == 1U)
+            {
+                g.owner.store(0, std::memory_order_release);
+            }
+        }
+    }
+
     if (!resume)
     {
         struct sigaction dfl = {};
         dfl.sa_handler = SIG_DFL;
         sigemptyset(&dfl.sa_mask);
         sigaction(sig, &dfl, nullptr);
-        raise(sig); // pending until this handler returns (sig is blocked while it runs)
+        raise(sig);
     }
     errno = saved_errno;
 }
@@ -165,7 +220,7 @@ status install_handlers(void* altstack, std::size_t size) noexcept
     }
     struct sigaction sa = {};
     sa.sa_sigaction = &on_signal;
-    sa.sa_flags = SA_SIGINFO | (altstack != nullptr ? SA_ONSTACK : 0);
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER | (altstack != nullptr ? SA_ONSTACK : 0);
     sigemptyset(&sa.sa_mask);
     for (std::size_t i = 0; i < k_signal_count; ++i)
     {
