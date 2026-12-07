@@ -73,7 +73,7 @@ In this commit (2026-12-07 evening, Sydney time):
 
 ## Open items / next steps
 
-1. Long fuzz campaigns: tools/fuzz.sh 600 2 started 2026-12-07 08:33 UTC; record results.
+1. Fuzz: 10-minute campaigns done for all six targets (see entries). Longer campaigns run daily in scheduled.yml.
 2. Soak timed endurance run (1 h) still to do; 100M-op run done (see entries).
 3. Watch the first GitHub Actions CI run of ci.yml on the branch and fix what fails there
    (apt package names, runner differences). flake.nix not evaluated (nixpkgs fetch blocked).
@@ -167,3 +167,11 @@ In this commit (2026-12-07 evening, Sydney time):
 - Host line coverage (host-coverage preset, gcov JSON summarised): 91.6% of src/ lines
   (6015/6567). Lowest: adapters 70.5% (socket error paths), crash 83.9% (target code not built
   on host). Table in TESTING.md.
+
+### 2026-12-07 ~09:35 UTC
+- libFuzzer campaigns, 600 s per target, 2 in parallel, fully instrumented build, ASan+UBSan:
+  journal_mount 4.8M execs (cov 237), flight_region 17.4M (401), w3c 141M (249),
+  syslog 124M (377), crash_parse 15.1M (487), wire 39.9M (182). No crashes, leaks or UB.
+- CI run 47784461577 (commit e4f8303): every job green, including Cortex-A9 and Cortex-M0
+  QEMU tests.
+- Started tools/soak.sh 100000000 3600 (100M Release, 100M contended, 1 h timed, 10M ASan).
