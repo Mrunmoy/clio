@@ -77,7 +77,7 @@ In this commit (2026-12-07 evening, Sydney time):
 2. Soak timed endurance run (1 h) still to do; 100M-op run done (see entries).
 3. Watch the first GitHub Actions CI run of ci.yml on the branch and fix what fails there
    (apt package names, runner differences). flake.nix not evaluated (nixpkgs fetch blocked).
-   tools/benchmark.sh not written yet.
+   tools/benchmark.sh added (host micro-benchmarks).
 4. Docs written 2026-12-07: README, ARCHITECTURE, CONFIGURATION, CAPABILITIES, KNOWN_LIMITATIONS,
    BUFFERING, PROVENANCE, SPECIFICATIONS, TESTING. Keep KNOWN_LIMITATIONS and CAPABILITIES in
    step with results.
@@ -144,3 +144,10 @@ In this commit (2026-12-07 evening, Sydney time):
   journal 237, flight region 400, wire 180, syslog 233. Campaign rerun started.
 - CI run 47782416786: everything green except host-clang (Clang rejects [[gnu::no_sanitize]];
   switched to __attribute__((no_sanitize))).
+
+### 2026-12-07 ~09:10 UTC
+- bench/bench_core.cpp + tools/benchmark.sh. Host x86-64 Release, measured while two fuzzers
+  shared the 4 CPUs (so indicative only): CLIO_INFO no args 50.6 ns, 3 ints 67.5 ns, 16-char
+  string 59.6 ns, runtime-filtered 0.7 ns, ring reserve+commit+peek+pop 23.1 ns,
+  frame_record 48 B 204.5 ns (bitwise CRC-32: a table-driven option would trade 1 KiB of flash
+  for speed; not done).
