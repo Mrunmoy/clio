@@ -20,7 +20,7 @@ Legend: ✅ verified by running tests · 🟡 builds only · ⬜ not applicable 
 | Profiling | ✅ | ✅ | 🟡 | 🟡 | 🟡 | profile tests |
 | Distributed tracing (W3C Trace Context) | ✅ | ✅ | 🟡 | 🟡 | 🟡 | tests; fuzzed |
 | Flight recorder (survives reset) | ✅ | ✅ | 🟡 | 🟡 (CS-only build) | 🟡 | tests incl. concurrency; fuzzed recovery |
-| Crash capture | ✅ POSIX signals | ✅ | ✅ emulated, 9/9 faults | 🟡 entry stub only | 🟡 decode unit tests | tests/qemu/crash; symbolicated by `clio crash` |
+| Crash capture | ✅ POSIX signals | ✅ | ✅ emulated, 9/9 faults | 🟡 entry stub only | ✅ emulated, 3/3 faults (vexpress-a9) | tests/qemu/crash; symbolicated by `clio crash` |
 | Persistent journal (power-loss safe) | ✅ (simulated flash/block) | ✅ | 🟡 | 🟡 | 🟡 | power-loss simulation tests; fuzzed mount |
 | Host tools: decode, crash, symbolicate, monitor | ✅ | ⬜ | ⬜ | ⬜ | ⬜ | 206 pytest tests |
 | Exports: Perfetto JSON, CTF, OTLP | ✅ | ⬜ | ⬜ | ⬜ | ⬜ | TraceProcessor, babeltrace2, opentelemetry-proto |

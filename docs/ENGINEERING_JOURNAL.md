@@ -83,7 +83,7 @@ In this commit (2026-12-07 evening, Sydney time):
    step with results.
 5. Known gaps to report or fix: ARMv6-M atomics now provided (single core) and verified for
    logging on QEMU Cortex-M0; trace/metrics/crash not run on ARMv6-M. Journal sequence wrap, nano.specs + iostream link failure,
-   device-side dictionary lookup only with alloc placement, no Cortex-A9 QEMU crash test,
+   device-side dictionary lookup only with alloc placement,
    no hardware validation.
 6. EVENT_FORMAT clarifications: done 2026-12-07 (levels/modules per kind, stream model,
    placeholders, bridge ids, cumulative loss counters, kind 8). Note: undelivered records are
@@ -151,3 +151,13 @@ In this commit (2026-12-07 evening, Sydney time):
   string 59.6 ns, runtime-filtered 0.7 ns, ring reserve+commit+peek+pop 23.1 ns,
   frame_record 48 B 204.5 ns (bitwise CRC-32: a table-driven option would trade 1 KiB of flash
   for speed; not done).
+
+### 2026-12-07 ~09:20 UTC
+- Cortex-A9 QEMU crash test added (tests/qemu/crash/armv7a, build_a9.sh; run.sh now 12 cases):
+  vexpress-a9 undefined instruction, data abort, prefetch abort (BKPT) all PASS, records
+  decoded and symbolicated (clio_qemu_a9_*). QEMU vexpress-a9 ignores accesses to unmapped
+  addresses (tried 0x40000000, 0x20000000, 0xE0000000, 0x1F000000), so the data abort is an
+  alignment fault.
+- Finding 8: with SCTLR.A = 1 still set when capture runs, capture faults again (nested);
+  -mno-unaligned-access on Clio sources alone did not fix it (newlib routines). The test's
+  abort vector clears SCTLR.A first; documented in KNOWN_LIMITATIONS.

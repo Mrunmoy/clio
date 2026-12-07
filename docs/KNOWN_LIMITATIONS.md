@@ -9,7 +9,14 @@ to do about it. The engineering journal (ENGINEERING_JOURNAL.md) has the history
   emulation (mps2-an385/an386/an500 for Cortex-M3/M4/M7) and qemu-aarch64 user mode.
   Emulation does not model caches, bus faults on real memory maps, timing, flash behaviour or
   multi-core coherence. Treat target support as "emulation-validated".
-- **Cortex-A9 crash capture** has unit tests for decoding but no QEMU end-to-end test yet.
+- **Cortex-A9 crash capture** is verified end to end on QEMU vexpress-a9 (emulated) for
+  undefined instruction, data abort and prefetch abort. The data abort is an alignment fault,
+  because QEMU's vexpress-a9 does not abort accesses to unmapped addresses; external aborts
+  are untested.
+- **ARMv7-A systems that run with alignment checking (SCTLR.A = 1)**: the capture path
+  (Clio code built for ARMv7-A and the newlib routines it calls) may itself make unaligned
+  accesses and fault again. Clear SCTLR.A in the data abort vector before entering
+  `clio_crash_armv7a_data_abort`, as tests/qemu/crash/armv7a/startup.S does.
 - **Cortex-M0/M0+ (ARMv6-M)**: logging through the ring is verified on an emulated Cortex-M0
   (QEMU microbit, `tests/qemu/armv6m/run.sh`) with an interrupt producer preempting the main
   producer. Tracing, metrics and crash capture have not been run on ARMv6-M.
