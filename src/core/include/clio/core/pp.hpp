@@ -44,8 +44,11 @@
 #ifdef __cplusplus
 namespace clio::detail
 {
+// Parameters are taken by value on purpose: binding a reference, even in an unevaluated
+// operand, marks the caller's locals address-taken in GCC at -O0, which changes the generated
+// code (stack slots, -fstack-protector-strong canaries). tests/elimination verifies identity.
 template <class... A>
-constexpr int discard_args(const A&...) noexcept
+constexpr int discard_args(A...) noexcept
 {
     return 0;
 }
