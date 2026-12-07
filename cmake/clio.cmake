@@ -61,3 +61,62 @@ function(clio_add_test name)
         gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60)
     endif()
 endfunction()
+
+# Static allocation verification and footprint targets over CLIO_CORE_LIBRARY_TARGETS.
+# Deferred until the end of the project's top-level CMakeLists.txt so all core modules are registered.
+function(_clio_register_analysis_targets)
+    if(TARGET clio_verify_no_alloc)
+        return()
+    endif()
+    get_property(_clio_libs GLOBAL PROPERTY CLIO_CORE_LIBRARY_TARGETS)
+    if(NOT _clio_libs)
+        return()
+    endif()
+
+    set(_lib_files "")
+    set(_no_alloc_libs "")
+    set(_no_alloc_files "")
+    foreach(_lib IN LISTS _clio_libs)
+        list(APPEND _lib_files "$<TARGET_FILE:${_lib}>")
+        # clio_compat_iostream is an opt-in hosted/full-newlib bridge inheriting from
+        # std::streambuf, whose virtual deleting destructor references operator delete in its vtable.
+        if(NOT _lib STREQUAL "clio_compat_iostream")
+            list(APPEND _no_alloc_libs "${_lib}")
+            list(APPEND _no_alloc_files "$<TARGET_FILE:${_lib}>")
+        endif()
+    endforeach()
+
+    set(_nm_args "")
+    if(CMAKE_NM)
+        list(APPEND _nm_args --nm "${CMAKE_NM}")
+    endif()
+
+    set(_size_args "")
+    if(CMAKE_SIZE)
+        list(APPEND _size_args --size "${CMAKE_SIZE}")
+    endif()
+    if(CMAKE_SYSTEM_PROCESSOR)
+        list(APPEND _size_args --arch "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+
+    add_custom_target(clio_verify_no_alloc
+        COMMAND python3 "${PROJECT_SOURCE_DIR}/tools/check_no_alloc.py" ${_nm_args} ${_no_alloc_files}
+        DEPENDS ${_no_alloc_libs}
+        COMMENT "Verifying zero dynamic allocation / exception / RTTI symbols in Clio core libraries"
+    )
+
+    add_custom_target(clio_report_footprint
+        COMMAND python3 "${PROJECT_SOURCE_DIR}/tools/report_footprint.py" ${_size_args} ${_lib_files}
+        DEPENDS ${_clio_libs}
+        COMMENT "Reporting static code and RAM footprint for Clio core libraries"
+    )
+
+    if(CLIO_BUILD_TESTS AND CLIO_CAN_RUN_TESTS AND NOT CMAKE_CROSSCOMPILING)
+        add_test(
+            NAME clio_no_dynamic_allocation
+            COMMAND python3 "${PROJECT_SOURCE_DIR}/tools/check_no_alloc.py" ${_nm_args} ${_no_alloc_files}
+        )
+    endif()
+endfunction()
+
+cmake_language(DEFER DIRECTORY "${PROJECT_SOURCE_DIR}" CALL _clio_register_analysis_targets)

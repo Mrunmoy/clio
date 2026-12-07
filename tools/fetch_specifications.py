@@ -69,9 +69,15 @@ def main() -> int:
         (DEST / f"{s['id']}{ext}").write_bytes(data)
         observed[s["id"]] = digest
         pinned = lock.get(s["id"])
-        if s.get("pin") and pinned and pinned != digest and not args.update_lock:
-            print(f"MISMATCH {s['id']}: expected {pinned}, got {digest}")
-            errors += 1
+        if s.get("pin") and not args.update_lock:
+            if not pinned:
+                print(f"MISSING  {s['id']}: pinned spec missing from {LOCK.relative_to(ROOT)} (run with --update-lock)")
+                errors += 1
+            elif pinned != digest:
+                print(f"MISMATCH {s['id']}: expected {pinned}, got {digest}")
+                errors += 1
+            else:
+                print(f"OK       {s['id']} {len(data)} bytes sha256={digest}")
         else:
             print(f"OK       {s['id']} {len(data)} bytes sha256={digest}")
     (DEST / "fetched.lock.json").write_text(json.dumps(observed, indent=1, sort_keys=True) + "\n")

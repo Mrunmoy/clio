@@ -18,6 +18,11 @@ on:
         description: "Release tag (e.g. v0.1.0). Empty: auto-bump the patch version."
         required: false
         default: ""
+      prerelease:
+        description: "Mark release as prerelease"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -83,7 +88,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build gcc-arm-none-eabi \
-            libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib g++-aarch64-linux-gnu
+            libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib g++-aarch64-linux-gnu \
+            python3-build
       - name: Determine version
         id: version
         env:
@@ -95,15 +101,40 @@ jobs:
           [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]] || { echo "bad tag ${tag}"; exit 1; }
           if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then echo "tag exists"; exit 1; fi
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
-      - name: Validate and package
+      - name: Validate, verify no-alloc, report footprint, and package
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
+          set -euo pipefail
           tools/build.sh host-release
-          tools/package.sh host-release
-          tools/package.sh arm-cortex-m4
-          tools/package.sh aarch64-linux
+          cmake --build --preset host-release --target clio_verify_no_alloc
+          cmake --build --preset host-release --target clio_report_footprint
+          tools/package.sh host-release "${TAG#v}"
+          tools/package.sh arm-cortex-m4 "${TAG#v}"
+          cmake --build build/package/arm-cortex-m4/build --target clio_verify_no_alloc
+          cmake --build build/package/arm-cortex-m4/build --target clio_report_footprint
+          tools/package.sh aarch64-linux "${TAG#v}"
+          test -s dist/SHA256SUMS.txt
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: clio-release-${{ steps.version.outputs.tag }}
+          path: dist/*
+          if-no-files-found: error
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
           SHA: ${{ needs.check-trigger.outputs.release_sha }}
-        run: gh release create "${TAG}" dist/* --target "${SHA}" --title "${TAG}" --generate-notes
+          PRERELEASE: ${{ github.event.inputs.prerelease == 'true' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+          gh release create "${TAG}" dist/* \
+            --target "${SHA}" \
+            --title "Clio ${TAG}" \
+            --generate-notes \
+            "${EXTRA_ARGS[@]}"

@@ -19,6 +19,18 @@ env:
   APT_HOST: ninja-build clang llvm g++ python3-venv rsyslog
 
 jobs:
+  format:
+    name: Code formatting (clang-format)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang-format
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format
+      - name: Check formatting
+        run: tools/format.sh --check
+
   host:
     name: Host ${{ matrix.preset }}
     runs-on: ubuntu-24.04
@@ -39,6 +51,11 @@ jobs:
           fi
       - name: Build and test
         run: tools/build.sh ${{ matrix.preset }}
+      - name: Verify zero allocation and report footprint
+        if: matrix.preset == 'host-release'
+        run: |
+          cmake --build --preset host-release --target clio_verify_no_alloc
+          cmake --build --preset host-release --target clio_report_footprint
 
   aarch64:
     name: Linux AArch64 (qemu-aarch64 user mode)
@@ -69,6 +86,10 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Library builds
         run: tools/build.sh --no-test arm-cortex-m0plus arm-cortex-m3 arm-cortex-m4 arm-cortex-m7 arm-cortex-a9
+      - name: Verify zero allocation and report footprint (Cortex-M4)
+        run: |
+          cmake --build --preset arm-cortex-m4 --target clio_verify_no_alloc
+          cmake --build --preset arm-cortex-m4 --target clio_report_footprint
       - name: QEMU crash capture (emulated, not hardware)
         run: tests/qemu/crash/run.sh
       - name: QEMU ARMv6-M logging integrity on Cortex-M0 (emulated, not hardware)
