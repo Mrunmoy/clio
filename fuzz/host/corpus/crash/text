@@ -1,0 +1,6 @@
+T  PC  : 08000ABC
+  LR  : 08000A34
+Fault Status:
+  CFSR : 00008200
+Stack: base=20000400 size=00000400
+=== CRASH DUMP END ===

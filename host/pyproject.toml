@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clio-tools"
+version = "0.1.0"
+description = "Host tools for the Clio embedded observability library"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+elf = ["pyelftools"]
+serial = ["pyserial"]
+perfetto = ["perfetto"]
+otlp = ["opentelemetry-proto", "protobuf"]
+test = ["pytest", "hypothesis", "pyserial", "perfetto", "pyelftools", "opentelemetry-proto"]
+fuzz = ["atheris"]
+
+[project.scripts]
+clio = "clio_tools.cli:main"
+
+[tool.setuptools]
+packages = ["clio_tools"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

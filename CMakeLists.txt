@@ -30,7 +30,7 @@ if(CMAKE_CROSSCOMPILING OR CMAKE_SYSTEM_NAME STREQUAL "Generic")
 endif()
 
 if(CLIO_ENABLE_SANITIZERS AND NOT CMAKE_CROSSCOMPILING)
-    add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+    add_compile_options(-fsanitize=address,undefined -fno-sanitize=vptr -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
 endif()
 if(CLIO_ENABLE_TSAN AND NOT CMAKE_CROSSCOMPILING)
