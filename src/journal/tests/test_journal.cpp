@@ -434,3 +434,220 @@ TEST(journal, written_is_not_durable_until_sync_on_cached_device)
     ASSERT_EQ(got.size(), 1U);
     EXPECT_EQ(id_of(got[0]), 1U);
 }
+
+TEST(journal, open_block_erase_or_header_failure_preserves_history_and_bseq)
+{
+    harness h2(nor_options(4));
+    ASSERT_EQ(h2.j.format(h2.cfg), status::ok);
+    const std::uint32_t initial_erases = h2.sim.erase_ops;
+    std::uint32_t written = 0;
+    // With erase_size=512, header=32, 60-byte payload footprint=align(84,8)+8=96:
+    // 5 records fit in block 0 (32 + 5*96 = 512).
+    for (std::uint32_t i = 0; i < 5; ++i)
+    {
+        const std::vector<std::uint8_t> p(60, static_cast<std::uint8_t>(i + 1U));
+        ASSERT_EQ(h2.j.append(bv(p)), status::ok);
+        ++written;
+    }
+    ASSERT_EQ(h2.sim.erase_ops, initial_erases);
+
+    // 1) Fail erase() when opening block 1.
+    const std::vector<std::uint8_t> next_p(60, 0x5AU);
+    h2.sim.erase_budget = 0;
+    EXPECT_EQ(h2.j.append(bv(next_p)), status::io_error);
+    h2.sim.power_cycle();
+    // Prior records in block 0 MUST still be readable (m_cur_open was not cleared).
+    auto recs = h2.records();
+    ASSERT_EQ(recs.size(), written);
+    EXPECT_EQ(recs.back().info.block_sequence, 1U);
+
+    // 2) Fail program_stream() of block 1's header after erase succeeds.
+    h2.sim.program_budget = 4; // cut inside the 32-byte block header
+    EXPECT_EQ(h2.j.append(bv(next_p)), status::io_error);
+    h2.sim.power_cycle();
+    // Prior records in block 0 MUST still be readable.
+    recs = h2.records();
+    ASSERT_EQ(recs.size(), written);
+
+    // 3) Next append succeeds and opens block 1 with contiguous block_sequence == 2 (not skipped!).
+    ASSERT_EQ(h2.j.append(bv(next_p)), status::ok);
+    recs = h2.records();
+    ASSERT_EQ(recs.size(), written + 1U);
+    EXPECT_EQ(recs.back().info.block_sequence, 2U);
+    EXPECT_EQ(h2.sim.violations, 0U);
+}
+
+TEST(journal, format_and_clear_do_not_double_erase_block_zero)
+{
+    harness h(nor_options(4));
+    ASSERT_EQ(h.j.format(h.cfg), status::ok);
+    EXPECT_EQ(h.sim.erase_ops, 4U);
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+        EXPECT_EQ(h.sim.wear[i], 1U) << "block " << i;
+    }
+    ASSERT_EQ(h.j.clear(), status::ok);
+    EXPECT_EQ(h.sim.erase_ops, 8U);
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+        EXPECT_EQ(h.sim.wear[i], 2U) << "block " << i;
+    }
+}
+
+TEST(journal, emergency_append_returns_no_space_on_full_block_device)
+{
+    auto o = sd_options();
+    o.g.emergency_safe = true;
+    harness e(o, 1024);
+    ASSERT_EQ(e.j.format(e.cfg), status::ok);
+    const std::uint32_t erases_before = e.j.get_stats().erases;
+    status st = status::ok;
+    int n = 0;
+    while ((st = e.j.append_emergency(bv(payload(static_cast<std::uint32_t>(n), 500)))) ==
+           status::ok)
+    {
+        ++n;
+    }
+    EXPECT_EQ(st, status::no_space);
+    EXPECT_GT(n, 0);
+    // Must not have wiped a new block in fault context.
+    EXPECT_EQ(e.j.get_stats().erases, erases_before);
+    EXPECT_EQ(e.sim.violations, 0U);
+}
+
+TEST(journal, export_capture_validates_before_writing_magic)
+{
+    harness h(nor_options());
+    std::vector<std::uint8_t> out;
+    std::vector<std::uint8_t> pbuf(512);
+    std::vector<std::uint8_t> fbuf(1024);
+    const auto sink = [](void* ctx, bytes_view b) noexcept -> status
+    {
+        auto* v = static_cast<std::vector<std::uint8_t>*>(ctx);
+        v->insert(v->end(), b.data, b.data + b.size);
+        return status::ok;
+    };
+
+    // Unmounted: must return detached and write 0 bytes to sink.
+    EXPECT_EQ(h.j.export_capture(clio::mutable_bytes{pbuf.data(), pbuf.size()},
+                                 clio::mutable_bytes{fbuf.data(), fbuf.size()}, sink, &out),
+              status::detached);
+    EXPECT_TRUE(out.empty());
+
+    // Mounted with too-small payload_buf: must return invalid_argument and write 0 bytes to sink.
+    ASSERT_EQ(h.j.format(h.cfg), status::ok);
+    EXPECT_EQ(h.j.export_capture(clio::mutable_bytes{pbuf.data(), 4},
+                                 clio::mutable_bytes{fbuf.data(), fbuf.size()}, sink, &out),
+              status::invalid_argument);
+    EXPECT_TRUE(out.empty());
+    EXPECT_EQ(h.j.export_capture(clio::mutable_bytes{nullptr, h.j.max_payload()},
+                                 clio::mutable_bytes{fbuf.data(), fbuf.size()}, sink, &out),
+              status::invalid_argument);
+    EXPECT_TRUE(out.empty());
+}
+
+namespace
+{
+class hook_storage final : public clio::journal::storage
+{
+public:
+    explicit hook_storage(sim_storage& inner)
+        : m_inner(inner)
+    {
+    }
+    [[nodiscard]] geometry geom() const noexcept override
+    {
+        return m_inner.geom();
+    }
+    status read(std::uint32_t addr, void* dst, std::size_t n) noexcept override
+    {
+        if (on_read != nullptr)
+        {
+            on_read(ctx);
+        }
+        return m_inner.read(addr, dst, n);
+    }
+    status program(std::uint32_t addr, const void* src, std::size_t n) noexcept override
+    {
+        if (on_program != nullptr)
+        {
+            on_program(ctx);
+        }
+        return m_inner.program(addr, src, n);
+    }
+    status erase(std::uint32_t block_addr) noexcept override
+    {
+        if (on_erase != nullptr)
+        {
+            on_erase(ctx);
+        }
+        return m_inner.erase(block_addr);
+    }
+    status sync() noexcept override
+    {
+        if (on_sync != nullptr)
+        {
+            on_sync(ctx);
+        }
+        return m_inner.sync();
+    }
+
+    void (*on_read)(void*) noexcept = nullptr;
+    void (*on_program)(void*) noexcept = nullptr;
+    void (*on_erase)(void*) noexcept = nullptr;
+    void (*on_sync)(void*) noexcept = nullptr;
+    void* ctx = nullptr;
+
+private:
+    sim_storage& m_inner;
+};
+} // namespace
+
+TEST(journal, busy_guard_protects_format_clear_mount_and_sync)
+{
+    auto o = nor_options();
+    o.g.emergency_safe = true;
+    sim_storage sim(o);
+    hook_storage hs(sim);
+    jr::journal j(hs);
+    std::vector<std::uint8_t> scratch(64);
+    jr::config cfg{};
+    cfg.scratch = clio::mutable_bytes{scratch.data(), scratch.size()};
+
+    // 1) Interrupt format() during erase.
+    reentry r_fmt{&j};
+    hs.ctx = &r_fmt;
+    hs.on_erase = fault_during_program;
+    ASSERT_EQ(j.format(cfg), status::ok);
+    EXPECT_TRUE(r_fmt.fired);
+    EXPECT_EQ(r_fmt.seen, status::busy);
+    hs.on_erase = nullptr;
+
+    // 2) Interrupt sync().
+    ASSERT_EQ(j.append(bv(payload(1, 20))), status::ok);
+    reentry r_sync{&j};
+    hs.ctx = &r_sync;
+    hs.on_sync = fault_during_program;
+    ASSERT_EQ(j.sync(), status::ok);
+    EXPECT_TRUE(r_sync.fired);
+    EXPECT_EQ(r_sync.seen, status::busy);
+    hs.on_sync = nullptr;
+
+    // 3) Interrupt clear() during erase.
+    reentry r_clr{&j};
+    hs.ctx = &r_clr;
+    hs.on_erase = fault_during_program;
+    ASSERT_EQ(j.clear(), status::ok);
+    EXPECT_TRUE(r_clr.fired);
+    EXPECT_EQ(r_clr.seen, status::busy);
+    hs.on_erase = nullptr;
+
+    // 4) Interrupt mount() during read.
+    reentry r_mnt{&j};
+    hs.ctx = &r_mnt;
+    hs.on_read = fault_during_program;
+    ASSERT_EQ(j.mount(cfg), status::ok);
+    EXPECT_TRUE(r_mnt.fired);
+    EXPECT_EQ(r_mnt.seen, status::busy);
+    hs.on_read = nullptr;
+}

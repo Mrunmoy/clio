@@ -23,6 +23,7 @@ clio_crash_cortex_m_handler:
     mrs     r1, psp
     mrs     r2, control
     ldr     r3, =clio_crash_emergency_stack_bottom
+    adds    r3, r3, #64
     cmp     sp, r3
     blo     1f
     ldr     r3, =clio_crash_emergency_stack_top
@@ -31,7 +32,10 @@ clio_crash_cortex_m_handler:
 1:  ldr     r3, =clio_crash_emergency_stack_top
     cbz     r3, 2f
     mov     sp, r3
-2:  mrs     r3, ipsr
+2:  mov     r3, sp
+    bic     r3, r3, #7
+    mov     sp, r3
+    mrs     r3, ipsr
     sub     sp, sp, #64
     stmia   sp, {r4-r11}
     str     lr, [sp, #32]

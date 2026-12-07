@@ -154,11 +154,16 @@ bool recorder::cas(std::size_t off, std::uint32_t& expected, std::uint32_t desir
 #endif
 }
 
-void recorder::saturating_add(std::size_t off) noexcept
+void recorder::saturating_add(std::size_t off, bool bounded) noexcept
 {
     std::uint32_t cur = load(off);
-    while (cur != 0xFFFFFFFFU && !cas(off, cur, cur + 1U))
+    for (std::uint32_t attempt = 0; cur != 0xFFFFFFFFU && (!bounded || attempt < k_max_cas_attempts);
+         ++attempt)
     {
+        if (cas(off, cur, cur + 1U))
+        {
+            return;
+        }
     }
 }
 
@@ -219,10 +224,18 @@ status recorder::attach(mutable_bytes region, attach_result* out,
     {
         return st;
     }
+    bool repaired = info.header_repaired;
     if (info.header_repaired)
     {
         std::memcpy(region.data + k_primary_header_offset, region.data + k_backup_header_offset,
                     k_header_copy_size);
+    }
+    else if (std::memcmp(region.data + k_primary_header_offset,
+                         region.data + k_backup_header_offset, k_header_copy_size) != 0)
+    {
+        std::memcpy(region.data + k_backup_header_offset, region.data + k_primary_header_offset,
+                    k_header_copy_size);
+        repaired = true;
     }
 
     m_base = region.data;
@@ -234,7 +247,7 @@ status recorder::attach(mutable_bytes region, attach_result* out,
     m_cs = cs;
 
     attach_result res{};
-    res.header_repaired = info.header_repaired;
+    res.header_repaired = repaired;
     const std::uint32_t head = load(c_head);
     res.was_frozen = (head & k_head_frozen) != 0;
     res.in_flight_at_reset = (head & k_head_inflight_mask) >> k_head_inflight_shift;
@@ -361,14 +374,16 @@ status recorder::reserve(std::size_t length, reservation& r) noexcept
     // Same-core observers (fault handler, debugger halt) must see the invalidated header before
     // any payload byte. Cross-core decoders only trust records whose CRC matches.
     std::atomic_signal_fence(std::memory_order_seq_cst);
-    st32(p + r_sequence, seq);
-    st32(p + r_length, static_cast<std::uint32_t>(length));
+    std::uint8_t meta[8];
+    st32(meta, seq);
+    st32(meta + 4, static_cast<std::uint32_t>(length));
+    std::memcpy(p + r_sequence, meta, sizeof(meta));
 
     r.data = p + k_record_header_size;
     r.length = static_cast<std::uint32_t>(length);
     r.offset = rec_off;
     r.sequence = seq;
-    r.crc = wire::crc32(p + r_sequence, 8U, m_nonce);
+    r.crc = wire::crc32(meta, sizeof(meta), m_nonce);
     return status::ok;
 }
 
@@ -393,8 +408,8 @@ void recorder::abort(reservation& r) noexcept
     const std::size_t off = k_data_offset + r.offset;
     std::uint32_t expected = make_word0(k_state_reserved, r.sequence);
     (void)cas(off, expected, make_word0(k_state_aborted, r.sequence));
-    (void)fetch_add(c_head, 0U - (1U << k_head_inflight_shift));
     saturating_add(c_failed);
+    (void)fetch_add(c_head, 0U - (1U << k_head_inflight_shift));
     r = reservation{};
 }
 
@@ -419,15 +434,14 @@ status recorder::commit(reservation& r) noexcept
         st32(p + r_crc, r.crc);
     }
 
-    // Linearisation point against freeze(): the in-flight decrement observes the frozen bit.
-    const std::uint32_t old = fetch_add(c_head, 0U - (1U << k_head_inflight_shift));
     const std::uint32_t seq = r.sequence;
     const std::uint32_t rec_off = r.offset;
     const std::uint8_t lvl = r.lvl;
     r = reservation{};
-    if ((old & k_head_frozen) != 0)
+    if ((load(c_head) & k_head_frozen) != 0)
     {
         saturating_add(c_failed);
+        (void)fetch_add(c_head, 0U - (1U << k_head_inflight_shift));
         return status::disabled;
     }
     std::uint32_t expected = make_word0(k_state_reserved, seq);
@@ -435,9 +449,13 @@ status recorder::commit(reservation& r) noexcept
     {
         // A later lap reused this space before the commit.
         saturating_add(c_failed);
+        (void)fetch_add(c_head, 0U - (1U << k_head_inflight_shift));
         return status::no_space;
     }
     saturating_add(c_committed);
+    // Decrement in_flight AFTER word0 CAS and c_committed update so snapshot() observing
+    // frozen && in_flight == 0 is guaranteed to see all committed records and counters.
+    (void)fetch_add(c_head, 0U - (1U << k_head_inflight_shift));
 
     const bool severe = m_trigger_level != static_cast<std::uint8_t>(level::off) && lvl != 0xFFU &&
                         lvl >= m_trigger_level;
@@ -557,7 +575,7 @@ void recorder::freeze_from_fault(std::uint32_t fault_code) noexcept
 {
     if (m_base != nullptr && !freeze(trigger_reason::fault, fault_code))
     {
-        saturating_add(c_triggers);
+        saturating_add(c_triggers, true);
     }
 }
 
@@ -576,10 +594,10 @@ stats recorder::get_stats() const noexcept
     stats s{};
     if (m_base != nullptr)
     {
-        std::uint8_t ctl[k_data_offset] = {};
+        std::uint8_t ctl[k_data_offset - k_control_offset] = {};
         for (std::size_t off = k_control_offset; off < k_data_offset; off += 4)
         {
-            st32(ctl + off, load(off));
+            st32(ctl + (off - k_control_offset), load(off));
         }
         s = read_control(ctl);
     }
@@ -593,7 +611,8 @@ status recorder::snapshot(mutable_bytes dst, std::size_t& written) const noexcep
     {
         return status::detached;
     }
-    if (!frozen())
+    const std::uint32_t head = load(c_head);
+    if ((head & k_head_frozen) == 0 || (head & k_head_inflight_mask) != 0)
     {
         return status::busy;
     }

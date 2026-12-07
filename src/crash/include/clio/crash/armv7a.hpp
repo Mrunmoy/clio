@@ -26,14 +26,16 @@ namespace clio::crash
 
 struct armv7a_entry
 {
-    std::uint32_t r[13];     // 0
-    std::uint32_t lr_exc;    // 52: LR of the exception mode
-    std::uint32_t spsr;      // 56: CPSR of the interrupted context
-    std::uint32_t sp_mode;   // 60: banked SP of the interrupted mode (0 if not readable)
-    std::uint32_t lr_mode;   // 64: banked LR of the interrupted mode
-    std::uint32_t spsr_mode; // 68: SPSR of the interrupted mode (0 for USR/SYS)
-    std::uint32_t kind;      // 72: fault_kind
-    std::uint32_t resume_pc; // 76: written by decode_armv7a; used on resume
+    std::uint32_t r[13];        // 0
+    std::uint32_t lr_exc;       // 52: LR of the exception mode
+    std::uint32_t spsr;         // 56: CPSR of the interrupted context
+    std::uint32_t sp_mode;      // 60: banked SP of the interrupted mode
+    std::uint32_t lr_mode;      // 64: banked LR of the interrupted mode
+    std::uint32_t spsr_mode;    // 68: SPSR of the interrupted mode (0 for USR/SYS)
+    std::uint8_t kind;          // 72: fault_kind
+    std::uint8_t banked_valid;  // 73: non-zero if sp_mode/lr_mode/spsr_mode were read
+    std::uint16_t reserved;     // 74
+    std::uint32_t resume_pc;    // 76: written by decode_armv7a; used on resume
 };
 static_assert(sizeof(armv7a_entry) == 80);
 

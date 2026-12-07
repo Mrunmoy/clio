@@ -419,3 +419,17 @@ TEST_F(CaptureTest, ResumeVerdictComesFromCallback)
     install(&cfg);
     EXPECT_FALSE(handle_fault(r));
 }
+
+TEST_F(CaptureTest, EmptyFullDescendingStackAtTopOfRamIsInBounds)
+{
+    // Empty full-descending stack has SP == reg.base + reg.size (one past last byte of RAM).
+    const std::uint64_t top = k_ram + sizeof ram;
+    fault_report r = report(top);
+    handle_fault(r);
+    ASSERT_EQ(records.size(), 1U);
+    record_header h;
+    ASSERT_EQ(validate({records[0].data(), records[0].size()}, &h), status::ok);
+    EXPECT_NE(h.flags & flag::sp_in_bounds, 0);
+    EXPECT_EQ(h.flags & flag::stack_overflow_suspected, 0);
+    EXPECT_NE(text.find("Stack: base=20000000 limit=20000400 sp=20000400"), std::string::npos);
+}

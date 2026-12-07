@@ -41,7 +41,7 @@ clio_crash_armv7a_undefined:
     .type clio_crash_armv7a_common, %function
 clio_crash_armv7a_common:
     str     lr, [sp, #52]
-    str     r0, [sp, #72]
+    str     r0, [sp, #72]           /* kind in [sp, #72]; zeroes banked_valid [sp, #73] */
     mrs     r0, spsr
     str     r0, [sp, #56]
     mrs     r4, cpsr
@@ -69,6 +69,11 @@ clio_crash_armv7a_common:
     cmp     r1, #0x1f
     mrsne   r7, spsr
     msr     cpsr_c, r4
+    and     r2, r4, #0x1f
+    cmp     r1, r2
+    addeq   r5, r5, #80             /* same-mode nested fault: undo our sub sp, sp, #80 */
+    mov     r2, #1
+    strb    r2, [sp, #73]           /* banked_valid = 1 */
 1:  str     r5, [sp, #60]
     str     r6, [sp, #64]
     str     r7, [sp, #68]

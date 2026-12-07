@@ -128,9 +128,10 @@ record and block sequences.
 
 `append_emergency()` exists for a fault handler that must persist directly. It returns
 `status::unsupported` unless the backend declares `emergency_safe` (polled, bounded operations
-usable with interrupts masked), `status::busy` if it interrupted an `append()` on the same journal,
-and on flash `status::no_space` when the current block is full, because it never erases. It
-syncs before returning.
+usable with interrupts masked), `status::busy` if it interrupted another operation (`append()`,
+`sync()`, `format()`, `clear()`, `mount()`) on the same journal, and `status::no_space` when the
+current block is full (regardless of `erase_required`), because it never erases or wipes a block in
+fault context. It syncs before returning.
 
 Preferred design: in the fault handler freeze the flight recorder in retained RAM
 (`freeze_from_fault`), reset, and after reboot export the recovered region into the journal from
@@ -148,8 +149,10 @@ signature in the payload if records must be trusted.
 
 - One writer; the journal is not thread-safe. Calls other than `append_emergency()` may block as
   long as the backend does.
-- Block sequences and record sequences are 32-bit and not expected to wrap in service; ordering
-  across a wrap of the block sequence is not handled.
+- Block sequences use modular 32-bit serial-number comparison (`static_cast<int32_t>(a - b) > 0`),
+  so wraparound across `0xFFFFFFFF -> 0` is handled as long as the span of live block sequences is
+  less than $2^{31}$ (`nblocks < 2^31`). Record sequences are 32-bit unsigned and wrap modulo
+  $2^{32}$.
 - Wear levelling is round robin over the blocks used; no bad-block management (raw NAND needs a
   layer below).
 - On a block device every record uses at least two program units (record and marker), e.g. 1 KiB
