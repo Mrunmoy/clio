@@ -60,6 +60,10 @@ endif()
 # Library modules in dependency order. Each is an independently linkable target.
 set(CLIO_MODULE_DIRS core buffer log sinks trace metrics profile distributed flight_recorder
     crash journal syslog compat adapters)
+set(CLIO_MODULE_FILTER "" CACHE STRING "Optional subset of src/ module directories to build")
+if(CLIO_MODULE_FILTER)
+    set(CLIO_MODULE_DIRS ${CLIO_MODULE_FILTER})
+endif()
 foreach(_m IN LISTS CLIO_MODULE_DIRS)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${_m}/CMakeLists.txt")
         add_subdirectory(src/${_m})
