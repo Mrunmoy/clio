@@ -7,8 +7,9 @@ picking up the work should read "Current state" and "Next steps" first, then the
 
 - Work only on branch `claude/project-thread-bbe7qk`. Push validated commits there regularly.
   Never force-push, never merge to `main`, never create tags or releases.
-- Never commit the Elysium archive, any restricted reference document, or anything under
-  `specs/downloads/` (third-party specifications; gitignored).
+- Never commit the Elysium archive or any restricted reference document. At the owner's request
+  (2026-12-07) redistributable specifications are committed in `specs/reference/`; POSIX, CTF
+  1.8.3, Arm manuals and the COBS paper stay out (no redistribution rights).
 - Do not modify other repositories (Elysium, Charon, Iris). They are references only.
 - Emulation (QEMU) is not hardware testing; say which one a result comes from.
 - Report limits honestly: what was run, for how long, and what was not done.
@@ -186,3 +187,8 @@ In this commit (2026-12-07 evening, Sydney time):
   before that change (check word, order and accounting verified).
 - Engineering report (docs/ENGINEERING_REPORT.md) updated with these results. Remaining work
   is in "Open items" above; the owner reviews the branch.
+
+### 2026-12-07 ~13:00 UTC
+- Owner asked to push the specs. Committed 14 redistributable documents to specs/reference/
+  with a licence table and SHA-256 list. Excluded posix-syslog.html (IEEE/Open Group, all
+  rights reserved) and ctf-1.8.3.html (no licence stated).

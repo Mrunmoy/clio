@@ -1,7 +1,8 @@
 # Specifications
 
-Documents Clio implements or relies on. Fetch the freely available ones with
-`tools/fetch_specifications.py` (into the gitignored `specs/downloads/`; never commit them).
+Documents Clio implements or relies on. Copies whose licence allows redistribution are
+committed in `specs/reference/` (licences listed in its README). Fetch everything freely
+available with `tools/fetch_specifications.py` (into the gitignored `specs/downloads/`).
 RFC hashes are pinned in tools/specifications.lock.json. The manifest is
 tools/specifications.json.
 

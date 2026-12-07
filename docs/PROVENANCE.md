@@ -13,8 +13,10 @@
 - **Charon and Iris** (MIT, same author) supplied repository conventions only: preset names,
   `tools/build.sh` / `tools/release.sh`, the release workflow pattern, `.clang-format` and
   LICENSE text.
-- **Specifications** are referenced, not redistributed. tools/specifications.json lists them;
-  tools/fetch_specifications.py downloads them to the gitignored `specs/downloads/`.
+- **Specifications**: redistributable ones (IETF RFCs, W3C Trace Context, OTLP and Perfetto
+  protos, DWARF 5, Arm semihosting) are committed unmodified in `specs/reference/` with their
+  licences listed. Others are only referenced (tools/specifications.json) and fetched to the
+  gitignored `specs/downloads/`.
 - **Third-party code at build time**: GoogleTest (BSD-3-Clause), fetched by CMake when not
   installed, test-only. Host tools optionally use pyelftools, pyserial, perfetto,
   opentelemetry-proto and protobuf (all permissive licences) as declared in host/pyproject.toml.
