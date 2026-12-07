@@ -81,8 +81,8 @@ In this commit (2026-12-07 evening, Sydney time):
 4. Docs written 2026-12-07: README, ARCHITECTURE, CONFIGURATION, CAPABILITIES, KNOWN_LIMITATIONS,
    BUFFERING, PROVENANCE, SPECIFICATIONS, TESTING. Keep KNOWN_LIMITATIONS and CAPABILITIES in
    step with results.
-5. Known gaps to report or fix: ARMv6-M atomics (`__atomic_*` calls on M0+ in core sync/logger;
-   trace/metrics need CAS), journal sequence wrap, nano.specs + iostream link failure,
+5. Known gaps to report or fix: ARMv6-M atomics now provided (single core) and verified for
+   logging on QEMU Cortex-M0; trace/metrics/crash not run on ARMv6-M. Journal sequence wrap, nano.specs + iostream link failure,
    device-side dictionary lookup only with alloc placement, no Cortex-A9 QEMU crash test,
    no hardware validation.
 6. EVENT_FORMAT clarifications: done 2026-12-07 (levels/modules per kind, stream model,
@@ -126,3 +126,11 @@ In this commit (2026-12-07 evening, Sydney time):
   blocks reading the temp config; ci.yml now unloads the rsyslogd profile on the runner), and
   host-clang build (missing <algorithm> includes in three tests; fixed).
 - EVENT_FORMAT.md clarified (see item 6). Docs set written (item 4).
+
+### 2026-12-07 ~08:55 UTC
+- ARMv6-M: added clio::armv6m_atomics (src/core/arch/armv6m_atomics.c, interrupt-masking
+  __atomic_* for sizes 1/2/4/8, bound with asm labels; option CLIO_ARMV6M_ATOMICS, ON in the
+  m0plus toolchain file). tests/qemu/armv6m/run.sh on QEMU microbit (Cortex-M0, emulated):
+  25,000 records from main + SysTick (609 interrupt records landed while main was producing),
+  24,588 emitted, 412 dropped (ring full), 24,588 delivered and verified, 0 failures, PASS.
+  Image checked free of LDREX/STREX.

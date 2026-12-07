@@ -71,6 +71,8 @@ jobs:
         run: tools/build.sh --no-test arm-cortex-m0plus arm-cortex-m3 arm-cortex-m4 arm-cortex-m7 arm-cortex-a9
       - name: QEMU crash capture (emulated, not hardware)
         run: tests/qemu/crash/run.sh
+      - name: QEMU ARMv6-M logging integrity on Cortex-M0 (emulated, not hardware)
+        run: tests/qemu/armv6m/run.sh
       - name: QEMU acceptance demo (emulated, not hardware)
         run: examples/qemu_acceptance/run.sh
 

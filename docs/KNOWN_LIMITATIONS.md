@@ -10,19 +10,21 @@ to do about it. The engineering journal (ENGINEERING_JOURNAL.md) has the history
   Emulation does not model caches, bus faults on real memory maps, timing, flash behaviour or
   multi-core coherence. Treat target support as "emulation-validated".
 - **Cortex-A9 crash capture** has unit tests for decoding but no QEMU end-to-end test yet.
-- **Cortex-M0/M0+ (ARMv6-M)** libraries compile, but no M0+ firmware has been linked or run.
-  See the atomics item below.
+- **Cortex-M0/M0+ (ARMv6-M)**: logging through the ring is verified on an emulated Cortex-M0
+  (QEMU microbit, `tests/qemu/armv6m/run.sh`) with an interrupt producer preempting the main
+  producer. Tracing, metrics and crash capture have not been run on ARMv6-M.
 - **Endurance**: the integrity soak has run 100 million operations (Release, 3 producers) with
   no failure. Multi-hour campaigns are configured (`.github/workflows/scheduled.yml`) but had
   not completed when this was written; check the scheduled-run artifacts for results.
 
 ## Functional limitations
 
-- **ARMv6-M atomics.** `saturating_increment` and the logger's `fetch_add` compile to
-  `__atomic_*` library calls on ARMv6-M, which has no LDREX/STREX. The MPSC ring, tracer and
-  metrics need compare-and-swap. On M0/M0+ you must provide those functions (typically with
-  interrupts masked), or use a single producer context. A critical-section build option is
-  planned (`CLIO_FLIGHT_RECORDER_CS_ONLY` exists only for the flight recorder).
+- **ARMv6-M atomics are single-core only.** ARMv6-M has no LDREX/STREX, so std::atomic
+  read-modify-write operations become `__atomic_*` library calls. `-DCLIO_ARMV6M_ATOMICS=ON`
+  (set by the arm-cortex-m0plus toolchain file) builds `clio::armv6m_atomics`, which implements
+  them by masking interrupts. That is correct on one core only. A multi-core ARMv6-M part must
+  supply its own `__atomic_*` functions using a hardware spinlock. Interrupt masking also adds
+  a few cycles of interrupt latency per atomic operation.
 - **Flight recorder `overwrite_oldest` under contention.** When producers lap the region, one
   producer can overwrite bytes of a record another producer is still writing. The design keeps
   integrity (the victim's header is invalidated first and its CRC can no longer match, so
