@@ -30,7 +30,7 @@ All target results are from QEMU emulation. **No physical hardware was tested.**
 | ARMv6-M | Logging integrity verified on emulated Cortex-M0 with an interrupt producer |
 | Elimination | Disabled builds identical to baseline: GCC/Clang -O0/-O2, ARM -O0/-Os |
 | Fuzzing | 6 libFuzzer targets × 10 min, ~343M executions, no findings after harness fixes |
-| Soak | 100M operations, 0 integrity failures, exact loss reconciliation (1-hour run: see section 5) |
+| Soak | 1-hour run: 10.9 billion operations, 0 integrity failures, exact loss reconciliation; plus 100M Release, 100M with 8 producers, 10M under ASan |
 
 ## 2. Architecture
 
@@ -97,9 +97,19 @@ These are not target cycle counts.
   journal mount (structure-aware modes build a valid image and corrupt it), crash records.
   An early campaign was found to be ineffective (libraries not instrumented); fixed and rerun.
 - **Soak**: tools/soak verifies every record (check word, per-producer order) and requires
-  `attempted == emitted + dropped` and `delivered == emitted` exactly. 100M operations
-  passed. The 1-hour timed run and contended/ASan runs started at 09:16 UTC; their result is
-  added to the journal when they finish.
+  `attempted == emitted + dropped` and `delivered == emitted` exactly. A self-test confirms
+  that a corrupted record is detected. Results on the 4-CPU cloud container (2026-12-07):
+
+  | Run | Duration | Operations | Delivered | Dropped (ring full, counted) | Failures |
+  |---|---|---|---|---|---|
+  | Release, 3 producers, 1 MiB ring | 35.6 s | 100,000,000 | 46,581,605 | 53,418,395 | 0 |
+  | Release, 8 producers, 4 KiB ring | 31.5 s | 100,000,000 | 16,996,928 | 83,003,072 | 0 |
+  | Release, 4 producers, 64 KiB ring, timed | 3600 s | 10,929,983,863 | 3,635,395,820 | 7,294,588,043 | 0 |
+  | ASan+UBSan, 4 producers, 16 KiB ring | 5.9 s | 10,000,000 | 1,329,774 | 8,670,226 | 0 |
+
+  The high drop share is deliberate: producers run flat out against one consumer, which
+  stresses the overflow and accounting paths. The 1-hour run crossed 32-bit counter ranges
+  through 11 logger epochs. Eight-hour campaigns were not run in this session.
 
 ## 6. Known limitations and risks
 
@@ -113,7 +123,7 @@ Full list: KNOWN_LIMITATIONS.md. The most important:
    by CRC).
 4. ARMv7-A systems running with SCTLR.A = 1 must clear it before capture.
 5. Journal behaviour past 2^32 records is unspecified.
-6. Multi-hour endurance runs are configured in CI but had not completed when this was written.
+6. Endurance so far is one 1-hour soak; 8-hour campaigns were not run (scheduled.yml can run up to ~5.5 h per job).
 7. flake.nix not evaluated.
 8. No conformance certification: interop with rsyslogd, Perfetto, babeltrace2 and
    opentelemetry-proto only.

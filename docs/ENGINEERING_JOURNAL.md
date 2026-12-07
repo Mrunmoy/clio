@@ -74,7 +74,7 @@ In this commit (2026-12-07 evening, Sydney time):
 ## Open items / next steps
 
 1. Fuzz: 10-minute campaigns done for all six targets (see entries). Longer campaigns run daily in scheduled.yml.
-2. Soak timed endurance run (1 h) still to do; 100M-op run done (see entries).
+2. Soak: 1-hour run done (see entries). 8-hour run not done.
 3. Watch the first GitHub Actions CI run of ci.yml on the branch and fix what fails there
    (apt package names, runner differences). flake.nix not evaluated (nixpkgs fetch blocked).
    tools/benchmark.sh added (host micro-benchmarks).
@@ -175,3 +175,14 @@ In this commit (2026-12-07 evening, Sydney time):
 - CI run 47784461577 (commit e4f8303): every job green, including Cortex-A9 and Cortex-M0
   QEMU tests.
 - Started tools/soak.sh 100000000 3600 (100M Release, 100M contended, 1 h timed, 10M ASan).
+
+### 2026-12-07 ~10:18 UTC
+- tools/soak.sh 100000000 3600 finished, all PASS, 0 integrity failures:
+  100M Release/3 producers/1 MiB (35.6 s); 100M Release/8 producers/4 KiB (31.5 s);
+  timed 3600 s Release/4 producers/64 KiB: 10,929,983,863 attempted, 3,635,395,820 delivered,
+  7,294,588,043 dropped and counted, 11 epochs; 10M ASan+UBSan (5.9 s).
+- Soak verifier now also checks the string argument; `--self-test 1` proves a corrupted
+  record is detected (used by the CTest smoke). The timed run above used the build from
+  before that change (check word, order and accounting verified).
+- Engineering report (docs/ENGINEERING_REPORT.md) updated with these results. Remaining work
+  is in "Open items" above; the owner reviews the branch.

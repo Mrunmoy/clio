@@ -20,9 +20,9 @@ to do about it. The engineering journal (ENGINEERING_JOURNAL.md) has the history
 - **Cortex-M0/M0+ (ARMv6-M)**: logging through the ring is verified on an emulated Cortex-M0
   (QEMU microbit, `tests/qemu/armv6m/run.sh`) with an interrupt producer preempting the main
   producer. Tracing, metrics and crash capture have not been run on ARMv6-M.
-- **Endurance**: the integrity soak has run 100 million operations (Release, 3 producers) with
-  no failure. Multi-hour campaigns are configured (`.github/workflows/scheduled.yml`) but had
-  not completed when this was written; check the scheduled-run artifacts for results.
+- **Endurance**: the integrity soak has run for 1 hour (10.9 billion operations, 4 producers)
+  plus 100M-operation and ASan runs, with no failure. No 8-hour run has been done; the
+  scheduled workflow runs daily campaigns (GitHub caps a job at 6 hours).
 
 ## Functional limitations
 
