@@ -1,0 +1,69 @@
+# Known limitations
+
+Status as of 2026-12-07 (version 0.1.0, unreleased). Each item says what is affected and what
+to do about it. The engineering journal (ENGINEERING_JOURNAL.md) has the history.
+
+## Validation scope
+
+- **No physical hardware has been tested.** All target results come from QEMU system
+  emulation (mps2-an385/an386/an500 for Cortex-M3/M4/M7) and qemu-aarch64 user mode.
+  Emulation does not model caches, bus faults on real memory maps, timing, flash behaviour or
+  multi-core coherence. Treat target support as "emulation-validated".
+- **Cortex-A9 crash capture** has unit tests for decoding but no QEMU end-to-end test yet.
+- **Cortex-M0/M0+ (ARMv6-M)** libraries compile, but no M0+ firmware has been linked or run.
+  See the atomics item below.
+- **Endurance**: the integrity soak has run 100 million operations (Release, 3 producers) with
+  no failure. Multi-hour campaigns are configured (`.github/workflows/scheduled.yml`) but had
+  not completed when this was written; check the scheduled-run artifacts for results.
+
+## Functional limitations
+
+- **ARMv6-M atomics.** `saturating_increment` and the logger's `fetch_add` compile to
+  `__atomic_*` library calls on ARMv6-M, which has no LDREX/STREX. The MPSC ring, tracer and
+  metrics need compare-and-swap. On M0/M0+ you must provide those functions (typically with
+  interrupts masked), or use a single producer context. A critical-section build option is
+  planned (`CLIO_FLIGHT_RECORDER_CS_ONLY` exists only for the flight recorder).
+- **Flight recorder `overwrite_oldest` under contention.** When producers lap the region, one
+  producer can overwrite bytes of a record another producer is still writing. The design keeps
+  integrity (the victim's header is invalidated first and its CRC can no longer match, so
+  decoders drop it), but concurrent plain byte writes are a data race in the C++ memory model.
+  ThreadSanitizer reports it; `tests/tsan.supp` suppresses exactly these functions. Use
+  `drop_newest` if you need race-free behaviour under heavy contention.
+- **Profiler seqlock under TSan.** The profiler uses `std::atomic_thread_fence`, which TSan
+  does not model, so TSan cannot verify that path (GCC needs `-Wno-tsan`).
+- **Journal sequence wrap.** Record sequence numbers are 32-bit. Behaviour after 2^32 records
+  in one journal has not been specified or tested.
+- **Logger counters** (`emitted`, `dropped`, `truncated`) and record sequence numbers are 32-bit.
+  Counters saturate; sequence numbers wrap, and the host reconciles gaps modulo 2^32.
+- **On-device dictionary lookup** (`clio::sinks` dictionary, used for on-target text output)
+  works only when the dictionary is placed in flash with `cmake/clio_dict_alloc.ld`. The
+  default INFO placement costs no target memory but is invisible to the device.
+- **Disabled call sites with non-copyable argument types** do not compile when
+  `CLIO_DISABLED_TYPECHECK=ON` (the default), because the unevaluated check takes arguments by
+  value (this keeps generated code identical to uninstrumented code at -O0). All argument
+  types Clio encodes are copyable.
+- **Installed packages have a fixed module table.** `find_package(clio)` gives the
+  configuration the package was built with. Use add_subdirectory or FetchContent for
+  per-firmware module configuration.
+
+## Toolchain issues
+
+- **newlib-nano and iostream.** Linking `clio::compat_iostream` with `--specs=nano.specs`
+  fails with the Arm GNU toolchain used here; the iostream bridge needs full newlib.
+- **gtest death tests under user-mode emulation** must use the "fast" style; emulated test
+  runs set `CLIO_EMULATED=1` for that.
+- **flake.nix** has not been evaluated (nixpkgs could not be fetched from the development
+  environment). CI uses Ubuntu packages.
+
+## Conformance
+
+Clio implements the formats it names but has not been certified against any of them:
+
+- RFC 5424 output is checked by Clio's strict parser, by property tests and by an rsyslogd
+  interoperability test (rsyslogd from Ubuntu 24.04). RFC 5425 (TLS) framing is implemented;
+  TLS itself is left to the transport and is not provided.
+- W3C Trace Context parsing follows the Recommendation's rules and is fuzzed; it has not been
+  run against the W3C test suite.
+- Host-tool exports are checked by loading them with reference implementations: trace JSON
+  with Perfetto TraceProcessor, CTF with babeltrace2, OTLP metrics with the
+  opentelemetry-proto messages. No OTLP collector or Perfetto UI round trip has been run.

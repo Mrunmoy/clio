@@ -73,7 +73,7 @@ In this commit (2026-12-07 evening, Sydney time):
 
 ## Open items / next steps
 
-1. Long fuzz campaigns: tools/fuzz.sh 600 2 started 2026-12-07 ~08:45 UTC; record results.
+1. Long fuzz campaigns: tools/fuzz.sh 600 2 started 2026-12-07 08:33 UTC; record results.
 2. Soak timed endurance run (1 h) still to do; 100M-op run done (see entries).
 3. Watch the first GitHub Actions CI run of ci.yml on the branch and fix what fails there
    (apt package names, runner differences). flake.nix not evaluated (nixpkgs fetch blocked).
@@ -108,7 +108,7 @@ In this commit (2026-12-07 evening, Sydney time):
 - Added elimination test, fuzz targets, presets, tools/build.sh, soak runner, spec fetcher,
   matrix fixes (findings 1-6). Started this journal at the owner's request.
 
-### 2026-12-07 ~09:00 UTC
+### 2026-12-07 ~08:35 UTC
 - Soak, Release, 3 producers, 1 MiB ring, 100,000,000 operations: PASS, 0 integrity failures,
   61,738,011 delivered + 38,261,989 dropped (ring full, all counted) = attempted; 40.7 s while
   other builds shared the 4 CPUs. Ring corruption flag never set.

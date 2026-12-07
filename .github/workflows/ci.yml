@@ -32,6 +32,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ${APT_HOST} gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+          # The runner's AppArmor profile for rsyslogd forbids reading the interop test's
+          # temporary configuration. Unload it on this ephemeral VM only.
+          if [ -f /etc/apparmor.d/usr.sbin.rsyslogd ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.rsyslogd || true
+          fi
       - name: Build and test
         run: tools/build.sh ${{ matrix.preset }}
 
