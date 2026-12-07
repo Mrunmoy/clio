@@ -49,6 +49,8 @@ status profiler::init(scope_entry* table, std::size_t table_size, frame* stack, 
         table[i] = scope_entry{};
     }
     m_exclusion_depth.store(0, std::memory_order_relaxed);
+    m_exclusion_unbalanced.store(0, std::memory_order_relaxed);
+    m_excluded_writer = 0;
     m_excluded.store(0);
     return status::ok;
 }
@@ -58,20 +60,36 @@ void profiler::set_counter_bits(std::uint8_t bits) noexcept
     m_mask = mask_for(bits);
 }
 
-void profiler::sample(std::uint64_t& now, std::uint64_t& excluded) const noexcept
+bool profiler::sample(std::uint64_t& now, std::uint64_t& excluded) const noexcept
 {
     // An exclusion that completes between the two reads would be attributed to the wrong side
-    // of `now`; retry until no exclusion ended in between (bounded).
+    // of `now`; retry until no exclusion ended in between (bounded). Never accept a torn read.
+    bool have_valid = false;
+    std::uint64_t last_ex = 0;
     for (int i = 0; i < 4; ++i)
     {
         std::uint32_t g1 = 0;
-        excluded = m_excluded.load(&g1);
-        now = m_clock->now();
+        std::uint64_t ex = 0;
+        if (!m_excluded.load(ex, &g1))
+        {
+            continue;
+        }
+        have_valid = true;
+        last_ex = ex;
+        const std::uint64_t t = m_clock->now();
         if (m_excluded.generation() == g1)
         {
-            return;
+            now = t;
+            excluded = ex;
+            return true;
         }
     }
+    now = m_clock->now();
+    if (have_valid)
+    {
+        excluded = last_ex;
+    }
+    return false;
 }
 
 std::uint16_t profiler::lookup(std::uint32_t id, const char* name, std::uint16_t module) noexcept
@@ -133,7 +151,8 @@ status profiler::pop(std::uint64_t now, std::uint64_t excluded) noexcept
     --m_depth;
     const frame f = m_stack[m_depth];
     const std::uint64_t wall = elapsed(f.start, now);
-    const std::uint64_t stolen = excluded - f.excluded_at_start;
+    const std::uint64_t stolen =
+        excluded > f.excluded_at_start ? excluded - f.excluded_at_start : 0U;
     const std::uint64_t incl = wall > stolen ? wall - stolen : 0U;
     const std::uint64_t excl = incl > f.child ? incl - f.child : 0U;
     if (f.entry != k_untracked)
@@ -169,7 +188,7 @@ status profiler::enter(std::uint32_t id, const char* name, std::uint16_t module)
     }
     std::uint64_t now = 0;
     std::uint64_t excluded = 0;
-    sample(now, excluded);
+    (void)sample(now, excluded);
     return push(id, now, excluded, name, module);
 }
 
@@ -181,19 +200,23 @@ status profiler::exit() noexcept
     }
     std::uint64_t now = 0;
     std::uint64_t excluded = 0;
-    sample(now, excluded);
+    (void)sample(now, excluded);
     return pop(now, excluded);
 }
 
 status profiler::enter_at(std::uint32_t id, std::uint64_t now, const char* name,
                           std::uint16_t module) noexcept
 {
-    return push(id, now, m_excluded.load(), name, module);
+    std::uint64_t ex = 0;
+    (void)m_excluded.load(ex);
+    return push(id, now, ex, name, module);
 }
 
 status profiler::exit_at(std::uint64_t now) noexcept
 {
-    return pop(now, m_excluded.load());
+    std::uint64_t ex = 0;
+    (void)m_excluded.load(ex);
+    return pop(now, ex);
 }
 
 void profiler::exclude_begin_at(std::uint64_t now) noexcept
@@ -211,13 +234,14 @@ void profiler::exclude_end_at(std::uint64_t now) noexcept
     const std::uint32_t d = m_exclusion_depth.load(std::memory_order_relaxed);
     if (d == 0)
     {
-        bump(m_stats.exclusion_unbalanced);
+        saturating_increment(m_exclusion_unbalanced);
         return;
     }
     m_exclusion_depth.store(d - 1U, std::memory_order_relaxed);
     if (d == 1)
     {
-        m_excluded.store(m_excluded.load() + elapsed(m_exclusion_start, now));
+        m_excluded_writer += elapsed(m_exclusion_start, now);
+        m_excluded.store(m_excluded_writer);
     }
 }
 
@@ -281,6 +305,7 @@ void profiler::reset_totals() noexcept
         e.max_inclusive = 0;
     }
     m_stats = {};
+    m_exclusion_unbalanced.store(0, std::memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------------------------------------

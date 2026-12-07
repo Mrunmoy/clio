@@ -29,6 +29,7 @@ void frame_queue::reset() noexcept
     m_frame_off = 0;
     m_have_frame = false;
     m_frames.store(0, std::memory_order_relaxed);
+    m_unread.store(0, std::memory_order_relaxed);
     m_used.store(0, std::memory_order_release);
 }
 
@@ -72,6 +73,7 @@ bool frame_queue::push(const std::uint8_t* data, std::size_t n) noexcept
     const std::size_t end = m_wr + n; // < 2 * m_cap because n < m_cap
     m_wr = end >= m_cap ? end - m_cap : end;
     m_used.fetch_add(n + k_frame_overhead, std::memory_order_release);
+    m_unread.fetch_add(n, std::memory_order_release);
     m_frames.fetch_add(1, std::memory_order_release);
     return true;
 }
@@ -134,7 +136,9 @@ void frame_queue::advance(std::size_t n) noexcept
         return;
     }
     const std::size_t left = m_frame_len - m_frame_off;
-    m_frame_off += n < left ? n : left;
+    const std::size_t take = n < left ? n : left;
+    m_frame_off += take;
+    m_unread.fetch_sub(take, std::memory_order_release);
     if (m_frame_off == m_frame_len)
     {
         release_front();
@@ -147,6 +151,8 @@ bool frame_queue::drop_front() noexcept
     {
         return false;
     }
+    const std::size_t left = m_frame_len - m_frame_off;
+    m_unread.fetch_sub(left, std::memory_order_release);
     release_front();
     return true;
 }

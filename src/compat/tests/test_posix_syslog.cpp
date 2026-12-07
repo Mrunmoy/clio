@@ -200,3 +200,31 @@ TEST_F(PosixSyslogTest, LongMessagesAreBoundedAndNoLoggerCountsDropped)
     syslog(LOG_INFO, "nowhere");
     EXPECT_EQ(compat::posix_syslog_statistics().dropped, 1U);
 }
+
+TEST_F(PosixSyslogTest, LongFormatWithoutPercentMAndTruncatedPercentMAreSafe)
+{
+    // Long format without %m (whose %d sits at the CLIO_COMPAT_SYSLOG_LINE boundary) is passed
+    // directly to vsnprintf without format truncation.
+    const std::string long_fmt = std::string(CLIO_COMPAT_SYSLOG_LINE - 2, 'a') + "%d";
+    syslog(LOG_INFO, long_fmt.c_str(), 42);
+
+    // Format with %m whose trailing %08x would straddle the CLIO_COMPAT_SYSLOG_LINE boundary.
+    errno = ENOENT;
+    const std::string err_str = std::strerror(ENOENT);
+    const std::size_t pad = CLIO_COMPAT_SYSLOG_LINE - err_str.size() - 3;
+    const std::string straddle_fmt = "%m" + std::string(pad, 'x') + "%08x";
+    syslog(LOG_ERR, straddle_fmt.c_str(), 0x1234U);
+
+    // Format with %m and trailing incomplete specifier.
+    const std::string incomplete_fmt = "%m %10";
+    syslog(LOG_ERR, incomplete_fmt.c_str(), 0);
+
+    auto g = collect();
+    ASSERT_EQ(g.size(), 3U);
+    EXPECT_GT(g[0].text.size(), 0U);
+    EXPECT_LT(g[0].text.size(), static_cast<std::size_t>(CLIO_COMPAT_SYSLOG_LINE));
+    EXPECT_EQ(g[0].text.find('%'), std::string::npos);
+    EXPECT_EQ(g[1].text.substr(0, err_str.size()), err_str);
+    EXPECT_EQ(g[1].text.find('%'), std::string::npos);
+    EXPECT_EQ(g[2].text, err_str + " ");
+}

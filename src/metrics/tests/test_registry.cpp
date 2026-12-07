@@ -334,4 +334,27 @@ TEST(MetricDelta, CounterAndHistogram)
     EXPECT_EQ(delta(a, b, d), status::invalid_argument);
     a.type = metric_type::gauge;
     EXPECT_EQ(delta(a, b, d), status::invalid_argument);
+
+    a.type = b.type = metric_type::histogram;
+    a.bucket_count = b.bucket_count = static_cast<std::uint8_t>(CLIO_METRICS_MAX_BUCKETS + 1);
+    EXPECT_EQ(delta(a, b, d), status::invalid_argument);
+}
+
+TEST_F(RegistryTest, HighWaterRecordsMinValueAccurately)
+{
+    high_water hw;
+    ASSERT_EQ(reg.add({"hw_min", "", "m", metric_type::high_water}, hw), status::ok);
+    metric_snapshot s;
+    ASSERT_EQ(reg.snapshot(0, s), status::ok);
+    EXPECT_EQ(s.value, 0);
+    EXPECT_EQ(s.flags, 0U);
+
+    hw.record(k_value_min);
+    ASSERT_EQ(reg.snapshot(0, s), status::ok);
+    EXPECT_EQ(s.value, k_value_min);
+    EXPECT_EQ(s.flags, 0U);
+
+    ASSERT_EQ(reg.reset_value(0), status::ok);
+    ASSERT_EQ(reg.snapshot(0, s), status::ok);
+    EXPECT_EQ(s.value, 0);
 }

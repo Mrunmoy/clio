@@ -93,3 +93,20 @@ TEST(LineAssembler, SplitsAndCutsLikeModelForRandomChunking)
         }
     }
 }
+
+TEST(LineAssembler, ZeroCapacityAndNullBufferAreNoOps)
+{
+    char guard[2] = {'X', 'Y'};
+    line_assembler zero_cap(guard, 0);
+    out o;
+    zero_cap.write("hello\nworld", 11, &out::emit, &o);
+    EXPECT_FALSE(zero_cap.flush(&out::emit, &o));
+    EXPECT_TRUE(o.pieces.empty());
+    EXPECT_EQ(guard[0], 'X');
+    EXPECT_EQ(guard[1], 'Y');
+
+    line_assembler null_buf(nullptr, 16);
+    null_buf.write("abc\n", 4, &out::emit, &o);
+    EXPECT_FALSE(null_buf.flush(&out::emit, &o));
+    EXPECT_TRUE(o.pieces.empty());
+}

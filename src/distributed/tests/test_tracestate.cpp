@@ -196,6 +196,25 @@ TEST(W3cTracestate, Sec3_3_1_5_TruncationRemovesLongEntriesFirstThenFromEnd)
     EXPECT_FALSE(t.get("l2", v));
 }
 
+TEST(W3cTracestate, SetLongMemberEvictsOldMembersNotNewMember)
+{
+    tracestate t;
+    // Fill with ~400 bytes of short members (each <= 128 bytes).
+    for (int i = 0; i < 10; ++i)
+    {
+        const std::string k = "k" + std::to_string(i);
+        const std::string v(38, static_cast<char>('a' + i));
+        ASSERT_EQ(t.set(k, v), status::ok);
+    }
+    // Insert a new member > k_long_member (200 bytes); total exceeds k_max_bytes (512).
+    // Old members must be evicted from the end, NOT the newly inserted index 0.
+    const std::string big_v(200, 'Z');
+    EXPECT_EQ(t.set("mine", big_v), status::truncated);
+    ASSERT_GT(t.size(), 0U);
+    EXPECT_EQ(t.key(0), "mine");
+    EXPECT_EQ(t.value(0), big_v);
+}
+
 TEST(W3cTracestate, Sec3_5_SetOnFullListDropsLastMember)
 {
     tracestate t;

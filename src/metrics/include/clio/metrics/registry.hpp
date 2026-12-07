@@ -142,6 +142,7 @@ enum slot_state : std::uint8_t
     k_claiming = 1,
     k_ready = 2,
 };
+inline constexpr std::uint8_t f_has_value = 1U << 7U;
 } // namespace detail
 
 // One registered metric. Caller-owned; contents are managed by the registry.
@@ -387,6 +388,10 @@ public:
         if (m_slot != nullptr)
         {
             detail::store_max(m_slot->a, detail::clamp(v, *m_slot));
+            if ((m_slot->flags.load(std::memory_order_relaxed) & detail::f_has_value) == 0)
+            {
+                m_slot->flags.fetch_or(detail::f_has_value, std::memory_order_release);
+            }
         }
     }
 };

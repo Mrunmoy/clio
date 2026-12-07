@@ -37,7 +37,7 @@ struct parsed_message
     std::uint8_t prival = 0;
     std::uint8_t facility = 0;
     std::uint8_t severity = 0;
-    std::uint8_t version = 0;
+    std::uint16_t version = 0;
     parsed_timestamp ts{};
     std::string_view timestamp; // raw text ("-" for NILVALUE)
     std::string_view hostname;  // empty for NILVALUE

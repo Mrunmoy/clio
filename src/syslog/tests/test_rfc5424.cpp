@@ -198,6 +198,17 @@ TEST(Rfc5424Format, RejectsFieldsViolatingTheAbnf)
     m.msg_utf8 = true;
     fmt(m, 1024, &st);
     EXPECT_EQ(st, status::invalid_argument) << "BOM-prefixed MSG must be UTF-8 (section 6.4)";
+    m.msg = {};
+    m.msg_utf8 = false;
+    m.sd = nullptr;
+    m.sd_count = 1;
+    fmt(m, 1024, &st);
+    EXPECT_EQ(st, status::invalid_argument) << "null sd with non-zero sd_count";
+    const sd_element null_params[] = {{"meta", nullptr, 1}};
+    m.sd = null_params;
+    m.sd_count = 1;
+    fmt(m, 1024, &st);
+    EXPECT_EQ(st, status::invalid_argument) << "null params with non-zero param count";
 }
 
 TEST(Rfc5424Format, TruncatesMsgAtTheEndOnCharacterBoundary)

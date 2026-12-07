@@ -287,3 +287,27 @@ TEST(Dictionary, ParsesDescriptorBytesAndRejectsGarbage)
         EXPECT_NE(parse_dict_entry({bytes.data(), n}, e, used), status::ok) << n;
     }
 }
+
+TEST(TextFormat, ZeroCapacityReserveAndReleaseDoesNotWriteOutOfBounds)
+{
+    char guard[4] = {'A', 'B', 'C', 'D'};
+    text_buffer tb(guard + 1, 0);
+    tb.reserve_tail(1);
+    tb.put("hello");
+    tb.release_tail(1);
+    tb.put('\n');
+    EXPECT_EQ(tb.size(), 0U);
+    EXPECT_TRUE(tb.truncated());
+    EXPECT_EQ(guard[0], 'A');
+    EXPECT_EQ(guard[1], 'B');
+    EXPECT_EQ(guard[2], 'C');
+    EXPECT_EQ(guard[3], 'D');
+
+    text_buffer null_tb(nullptr, 16);
+    null_tb.reserve_tail(1);
+    null_tb.put("x");
+    null_tb.release_tail(1);
+    null_tb.put('\n');
+    EXPECT_EQ(null_tb.size(), 0U);
+    EXPECT_TRUE(null_tb.truncated());
+}

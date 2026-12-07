@@ -358,7 +358,7 @@ status parse(std::string_view s, parsed_message& out) noexcept
     out.prival = static_cast<std::uint8_t>(prival);
     out.facility = static_cast<std::uint8_t>(prival / 8U);
     out.severity = static_cast<std::uint8_t>(prival % 8U);
-    out.version = static_cast<std::uint8_t>(version);
+    out.version = static_cast<std::uint16_t>(version);
     return version == k_version ? status::ok : status::unsupported;
 }
 
@@ -395,11 +395,12 @@ status parse_octet_counted(std::string_view stream, std::string_view& msg, std::
         {
             return status::corrupt; // MSG-LEN = NONZERO-DIGIT *DIGIT
         }
-        n = n * 10U + static_cast<std::size_t>(stream[i] - '0');
-        if (n > max_len)
+        const std::size_t d = static_cast<std::size_t>(stream[i] - '0');
+        if (d > max_len || n > (max_len - d) / 10U)
         {
             return status::corrupt;
         }
+        n = n * 10U + d;
         ++i;
     }
     if (i == stream.size())

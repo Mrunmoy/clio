@@ -32,7 +32,7 @@ public:
         m_clock = clock;
         m_rate = rate_per_second;
         m_freq = clock->domain.frequency_hz;
-        m_mask = clock->domain.counter_bits >= 64
+        m_mask = (clock->domain.counter_bits == 0 || clock->domain.counter_bits >= 64)
                      ? ~std::uint64_t{0}
                      : (std::uint64_t{1} << clock->domain.counter_bits) - 1U;
         m_burst = burst;

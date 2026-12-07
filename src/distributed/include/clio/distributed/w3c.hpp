@@ -113,7 +113,7 @@ private:
         std::uint16_t value_len;
     };
     status store(const std::string_view* keys, const std::string_view* values, std::size_t n,
-                 bool& truncated) noexcept;
+                 bool& truncated, bool protect_first = false) noexcept;
     [[nodiscard]] std::size_t find(std::string_view key) const noexcept;
 
     char m_buf[k_max_bytes]{};

@@ -237,6 +237,7 @@ void reset() noexcept
     g_logger.store(nullptr, std::memory_order_relaxed);
     g_context.store(nullptr, std::memory_order_relaxed);
     g_lock.store(nullptr, std::memory_order_relaxed);
+    detail::reset_hooks();
     detail::g_enabled.store(true, std::memory_order_release);
 }
 
@@ -327,6 +328,11 @@ void end_span(const ::clio::detail::site& s, std::uint32_t id) noexcept
             for (std::uint8_t j = i; j < sl->depth; ++j)
             {
                 saturating_increment(g_unmatched);
+            }
+            if (sl->overflow != 0)
+            {
+                saturating_increment(g_unmatched, sl->overflow);
+                sl->overflow = 0;
             }
             sl->depth = static_cast<std::uint8_t>(i - 1U);
         }

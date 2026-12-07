@@ -272,7 +272,8 @@ status registry::snapshot(std::size_t index, metric_snapshot& out) const noexcep
     out.type = s.type;
     out.name = s.name;
     out.unit = s.unit;
-    out.flags = s.flags.load(std::memory_order_relaxed);
+    const std::uint8_t raw_flags = s.flags.load(std::memory_order_acquire);
+    out.flags = raw_flags & f_saturated;
     switch (s.type)
     {
         case metric_type::counter:
@@ -281,11 +282,9 @@ status registry::snapshot(std::size_t index, metric_snapshot& out) const noexcep
         case metric_type::up_down:
         case metric_type::gauge: out.value = s.a.load(std::memory_order_relaxed); break;
         case metric_type::high_water:
-        {
-            const sword v = s.a.load(std::memory_order_relaxed);
-            out.value = v == std::numeric_limits<sword>::min() ? 0 : v;
+            out.value =
+                (raw_flags & detail::f_has_value) != 0 ? s.a.load(std::memory_order_relaxed) : 0;
             break;
-        }
         case metric_type::min_max:
             out.count = s.count.load(std::memory_order_relaxed);
             if (out.count != 0)
@@ -417,6 +416,10 @@ status delta(const metric_snapshot& prev, const metric_snapshot& cur, metric_sna
             return __builtin_sub_overflow(cur.value, prev.value, &out.value) ? status::no_space
                                                                              : status::ok;
         case metric_type::histogram:
+            if (cur.bucket_count > CLIO_METRICS_MAX_BUCKETS)
+            {
+                return status::invalid_argument;
+            }
             if (cur.count < prev.count)
             {
                 return status::corrupt;

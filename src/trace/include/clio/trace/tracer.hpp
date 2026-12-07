@@ -127,6 +127,7 @@ extern std::atomic<std::uint32_t> g_isr_unbalanced;
 
 // Core of the calling context from the installed context source (0 without one).
 [[nodiscard]] std::uint8_t core_id() noexcept;
+void reset_hooks() noexcept;
 
 [[nodiscard]] inline bool active() noexcept
 {

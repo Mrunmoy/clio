@@ -43,6 +43,10 @@ status encode_payload(const metric_snapshot& s, std::uint8_t* out, std::size_t c
             n += 3;
             break;
         case metric_type::histogram:
+            if (s.bucket_count > CLIO_METRICS_MAX_BUCKETS)
+            {
+                return status::invalid_argument;
+            }
             put_u(w, s.count);
             put_i(w, s.sum);
             put_u(w, s.bucket_count);

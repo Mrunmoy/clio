@@ -220,6 +220,14 @@ std::uint32_t event_id(std::uint8_t op_code) noexcept
     }
 }
 
+void reset_nesting() noexcept
+{
+    for (auto& n : g_nesting)
+    {
+        n.store(0, std::memory_order_relaxed);
+    }
+}
+
 #else
 
 void task_switch_in(std::uint32_t) noexcept {}
@@ -247,7 +255,16 @@ std::uint32_t event_id(std::uint8_t) noexcept
 {
     return 0;
 }
+void reset_nesting() noexcept {}
 
 #endif
 
 } // namespace clio::trace::hooks
+
+namespace clio::trace::detail
+{
+void reset_hooks() noexcept
+{
+    hooks::reset_nesting();
+}
+} // namespace clio::trace::detail

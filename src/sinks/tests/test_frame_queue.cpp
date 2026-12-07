@@ -125,3 +125,25 @@ TEST_P(FrameQueueModel, MatchesDequeModel)
 }
 
 INSTANTIATE_TEST_SUITE_P(Modes, FrameQueueModel, ::testing::Values(false, true));
+
+TEST(FrameQueueUnread, ExactAcrossContiguousTailSkipAndDrop)
+{
+    std::uint8_t mem[20];
+    frame_queue q;
+    ASSERT_EQ(q.init(mem, sizeof mem, /*contiguous=*/true), status::ok);
+    const std::uint8_t a[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    const std::uint8_t b[8] = {11, 12, 13, 14, 15, 16, 17, 18};
+    ASSERT_TRUE(q.push(a, sizeof a)); // uses 12 bytes (wr=12, tail=8)
+    EXPECT_EQ(q.unread_bytes(), 10U);
+    q.advance(4); // partial advance
+    EXPECT_EQ(q.unread_bytes(), 6U);
+    ASSERT_TRUE(q.drop_front()); // drops remaining 6 bytes
+    EXPECT_EQ(q.unread_bytes(), 0U);
+    // Next push needs 10 bytes > tail (8), so contiguous mode skips 8 tail bytes and wraps to 0.
+    ASSERT_TRUE(q.push(b, sizeof b));
+    EXPECT_EQ(q.unread_bytes(), 8U); // must NOT include the 8 skipped tail bytes
+    q.advance(3);
+    EXPECT_EQ(q.unread_bytes(), 5U);
+    q.advance(5);
+    EXPECT_EQ(q.unread_bytes(), 0U);
+}

@@ -19,19 +19,67 @@ namespace
 {
 struct stream_state
 {
-    char buf[CLIO_COMPAT_STDIO_LINE];
+    explicit stream_state(int f) noexcept
+        : fd(f)
+    {
+    }
+    char buf[CLIO_COMPAT_STDIO_LINE]{};
     line_assembler asm_{buf, sizeof buf};
     std::atomic<bool> busy{false};
-    int fd = 1;
+    int fd;
 };
 
 stdio_config g_cfg{};
-stream_state g_streams[2];
+stream_state g_streams[2]{stream_state{1}, stream_state{2}};
 std::atomic<int> g_bypass{0};
 std::atomic<std::uint32_t> g_records{0};
 std::atomic<std::uint32_t> g_fragments{0};
 std::atomic<std::uint32_t> g_bypassed{0};
 std::atomic<std::uint32_t> g_discarded{0};
+
+#if !defined(__NEWLIB__) && !defined(__PICOLIBC__)
+thread_local bool t_in_stdio_emit = false;
+struct reentrancy_guard
+{
+    bool reentered;
+    reentrancy_guard() noexcept
+        : reentered(t_in_stdio_emit)
+    {
+        if (!reentered)
+        {
+            t_in_stdio_emit = true;
+        }
+    }
+    ~reentrancy_guard()
+    {
+        if (!reentered)
+        {
+            t_in_stdio_emit = false;
+        }
+    }
+    reentrancy_guard(const reentrancy_guard&) = delete;
+    reentrancy_guard& operator=(const reentrancy_guard&) = delete;
+};
+#else
+std::atomic<bool> g_in_stdio_emit{false};
+struct reentrancy_guard
+{
+    bool reentered;
+    reentrancy_guard() noexcept
+        : reentered(g_in_stdio_emit.exchange(true, std::memory_order_acquire))
+    {
+    }
+    ~reentrancy_guard()
+    {
+        if (!reentered)
+        {
+            g_in_stdio_emit.store(false, std::memory_order_release);
+        }
+    }
+    reentrancy_guard(const reentrancy_guard&) = delete;
+    reentrancy_guard& operator=(const reentrancy_guard&) = delete;
+};
+#endif
 
 constexpr std::uint16_t k_module = module_id("stdio");
 
@@ -115,6 +163,11 @@ int stdio_write(int fd, const char* buf, int len) noexcept
     {
         return raw_or_fail(fd, buf, len);
     }
+    const reentrancy_guard re;
+    if (re.reentered)
+    {
+        return raw_or_fail(fd, buf, len);
+    }
     log::logger* lg = current_logger();
     if (lg == nullptr)
     {
@@ -125,7 +178,7 @@ int stdio_write(int fd, const char* buf, int len) noexcept
     const auto n = static_cast<std::size_t>(len);
     if (st.busy.exchange(true, std::memory_order_acquire))
     {
-        // Re-entered or contended: never wait, never recurse. Emit these bytes on their own.
+        // Contended from another thread: never wait. Emit these bytes on their own.
         saturating_increment(g_fragments);
         std::string_view s(buf, n);
         while (!s.empty() && s.back() == '\n')
@@ -142,6 +195,11 @@ int stdio_write(int fd, const char* buf, int len) noexcept
 
 void stdio_flush() noexcept
 {
+    const reentrancy_guard re;
+    if (re.reentered)
+    {
+        return;
+    }
     log::logger* lg = current_logger();
     for (auto& st : g_streams)
     {
@@ -189,7 +247,7 @@ stdio_bypass::~stdio_bypass()
 status stdio_bypass_write(void*, const char* text, std::size_t len) noexcept
 {
     stdio_bypass guard;
-    if (std::fwrite(text, 1, len, stdout) != len)
+    if (std::fwrite(text, 1, len, stdout) != len || std::fflush(stdout) != 0)
     {
         return status::io_error;
     }

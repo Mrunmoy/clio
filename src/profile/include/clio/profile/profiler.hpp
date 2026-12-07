@@ -92,9 +92,9 @@ public:
         m_gen.store(m_gen.load(std::memory_order_relaxed) + 1U, std::memory_order_release);
     }
     // Retries while the writer is active (odd generation) or the generation changed; bounded.
-    [[nodiscard]] std::uint64_t load(std::uint32_t* generation = nullptr) const noexcept
+    // Returns true and stores a consistent snapshot in `out`, or false if retries were exhausted.
+    [[nodiscard]] bool load(std::uint64_t& out, std::uint32_t* generation = nullptr) const noexcept
     {
-        std::uint64_t v = 0;
         for (int i = 0; i < 8; ++i)
         {
             const std::uint32_t g1 = m_gen.load(std::memory_order_acquire);
@@ -102,17 +102,17 @@ public:
             const std::uint32_t hi = m_hi.load(std::memory_order_relaxed);
             std::atomic_thread_fence(std::memory_order_acquire);
             const std::uint32_t g2 = m_gen.load(std::memory_order_relaxed);
-            v = (static_cast<std::uint64_t>(hi) << 32U) | lo;
             if (g1 == g2 && (g1 & 1U) == 0)
             {
+                out = (static_cast<std::uint64_t>(hi) << 32U) | lo;
                 if (generation != nullptr)
                 {
                     *generation = g1;
                 }
-                break;
+                return true;
             }
         }
-        return v;
+        return false;
     }
     [[nodiscard]] std::uint32_t generation() const noexcept
     {
@@ -157,7 +157,8 @@ public:
     void exclude_end_at(std::uint64_t now) noexcept;
     [[nodiscard]] std::uint64_t excluded_total() const noexcept
     {
-        return m_excluded.load();
+        std::uint64_t v = 0;
+        return m_excluded.load(v) ? v : 0U;
     }
 
     [[nodiscard]] std::size_t capacity() const noexcept
@@ -173,7 +174,9 @@ public:
     }
     [[nodiscard]] profiler_stats stats() const noexcept
     {
-        return m_stats;
+        profiler_stats s = m_stats;
+        s.exclusion_unbalanced = m_exclusion_unbalanced.load(std::memory_order_relaxed);
+        return s;
     }
     // Clears all aggregates (keeps scope identities). Owner context, nothing open.
     void reset_totals() noexcept;
@@ -187,7 +190,7 @@ private:
     {
         return (to - from) & m_mask;
     }
-    void sample(std::uint64_t& now, std::uint64_t& excluded) const noexcept;
+    bool sample(std::uint64_t& now, std::uint64_t& excluded) const noexcept;
     std::uint16_t lookup(std::uint32_t id, const char* name, std::uint16_t module) noexcept;
     status push(std::uint32_t id, std::uint64_t now, std::uint64_t excluded, const char* name,
                 std::uint16_t module) noexcept;
@@ -204,7 +207,9 @@ private:
     profiler_stats m_stats{};
     // Written by excluding contexts only.
     std::atomic<std::uint32_t> m_exclusion_depth{0};
+    std::atomic<std::uint32_t> m_exclusion_unbalanced{0};
     std::uint64_t m_exclusion_start = 0;
+    std::uint64_t m_excluded_writer = 0;
     split64 m_excluded;
 };
 

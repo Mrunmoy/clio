@@ -194,7 +194,18 @@ TEST(Split64, ValueRoundTrip)
     split64 s;
     s.store(0x123456789ABCDEF0ULL);
     std::uint32_t g = 0;
-    EXPECT_EQ(s.load(&g), 0x123456789ABCDEF0ULL);
+    std::uint64_t val = 0;
+    ASSERT_TRUE(s.load(val, &g));
+    EXPECT_EQ(val, 0x123456789ABCDEF0ULL);
     EXPECT_EQ(g % 2U, 0U);
     EXPECT_EQ(s.generation(), g);
+}
+
+TEST_F(ProfilerTest, UnbalancedExclusionCountsAtomicallyAndResets)
+{
+    p.exclude_end_at(10);
+    p.exclude_end_at(20);
+    EXPECT_EQ(p.stats().exclusion_unbalanced, 2U);
+    p.reset_totals();
+    EXPECT_EQ(p.stats().exclusion_unbalanced, 0U);
 }

@@ -58,10 +58,10 @@ public:
     {
         return m_used.load(std::memory_order_acquire);
     }
-    // Payload bytes not yet taken. Consumer context only.
+    // Payload bytes not yet taken.
     [[nodiscard]] std::size_t unread_bytes() const noexcept
     {
-        return used_bytes() - frames() * k_frame_overhead - (m_have_frame ? m_frame_off : 0U);
+        return m_unread.load(std::memory_order_acquire);
     }
     [[nodiscard]] std::size_t frames() const noexcept
     {
@@ -88,6 +88,7 @@ private:
     std::size_t m_cap = 0;
     bool m_contiguous = false;
     std::atomic<std::size_t> m_used{0};
+    std::atomic<std::size_t> m_unread{0};
     std::atomic<std::size_t> m_frames{0};
     // Producer state.
     std::size_t m_wr = 0;
