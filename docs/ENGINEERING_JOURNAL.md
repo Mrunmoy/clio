@@ -120,14 +120,14 @@ In this commit (2026-12-07 evening, Sydney time):
   tests/package_consumer via find_package(clio) and runs it (host-release passes), and writes
   dist/*.tar.gz + SHA256SUMS for host-release, arm-cortex-m4, aarch64-linux.
 
-### 2026-12-07 ~08:45 UTC
+### 2026-12-07 ~08:41 UTC
 - First GitHub Actions CI run (run 47781692872): libFuzzer smoke, host tools, Cortex-M/A +
   QEMU, and package jobs passed on GitHub runners. Failures: rsyslogd interop (runner AppArmor
   blocks reading the temp config; ci.yml now unloads the rsyslogd profile on the runner), and
   host-clang build (missing <algorithm> includes in three tests; fixed).
 - EVENT_FORMAT.md clarified (see item 6). Docs set written (item 4).
 
-### 2026-12-07 ~08:55 UTC
+### 2026-12-07 ~08:44 UTC
 - ARMv6-M: added clio::armv6m_atomics (src/core/arch/armv6m_atomics.c, interrupt-masking
   __atomic_* for sizes 1/2/4/8, bound with asm labels; option CLIO_ARMV6M_ATOMICS, ON in the
   m0plus toolchain file). tests/qemu/armv6m/run.sh on QEMU microbit (Cortex-M0, emulated):
@@ -135,7 +135,7 @@ In this commit (2026-12-07 evening, Sydney time):
   24,588 emitted, 412 dropped (ring full), 24,588 delivered and verified, 0 failures, PASS.
   Image checked free of LDREX/STREX.
 
-### 2026-12-07 ~09:05 UTC
+### 2026-12-07 ~08:46 UTC
 - Finding 7: the first 10-minute fuzz runs were nearly worthless. Only the harness files were
   instrumented (coverage 11-13 edges for journal and flight region, ~300M execs). The fuzz
   preset now instruments all libraries (-fsanitize=fuzzer-no-link,address,undefined), and the
@@ -145,14 +145,14 @@ In this commit (2026-12-07 evening, Sydney time):
 - CI run 47782416786: everything green except host-clang (Clang rejects [[gnu::no_sanitize]];
   switched to __attribute__((no_sanitize))).
 
-### 2026-12-07 ~09:10 UTC
+### 2026-12-07 ~08:47 UTC
 - bench/bench_core.cpp + tools/benchmark.sh. Host x86-64 Release, measured while two fuzzers
   shared the 4 CPUs (so indicative only): CLIO_INFO no args 50.6 ns, 3 ints 67.5 ns, 16-char
   string 59.6 ns, runtime-filtered 0.7 ns, ring reserve+commit+peek+pop 23.1 ns,
   frame_record 48 B 204.5 ns (bitwise CRC-32: a table-driven option would trade 1 KiB of flash
   for speed; not done).
 
-### 2026-12-07 ~09:20 UTC
+### 2026-12-07 ~08:50 UTC
 - Cortex-A9 QEMU crash test added (tests/qemu/crash/armv7a, build_a9.sh; run.sh now 12 cases):
   vexpress-a9 undefined instruction, data abort, prefetch abort (BKPT) all PASS, records
   decoded and symbolicated (clio_qemu_a9_*). QEMU vexpress-a9 ignores accesses to unmapped
@@ -162,3 +162,8 @@ In this commit (2026-12-07 evening, Sydney time):
   -mno-unaligned-access on Clio sources alone did not fix it (newlib routines). The test's
   abort vector clears SCTLR.A first; documented in KNOWN_LIMITATIONS.
 - Finding 9 (CI): DispatcherTest.DetachRaceNeverCallsDetachedSink liveness check flaked on a loaded runner (no delivery within 4000 attach/detach cycles in 7 ms). Safety part passed. Test now keeps cycling, bounded at 20 s, until a delivery happens.
+
+### 2026-12-07 ~08:58 UTC
+- Host line coverage (host-coverage preset, gcov JSON summarised): 91.6% of src/ lines
+  (6015/6567). Lowest: adapters 70.5% (socket error paths), crash 83.9% (target code not built
+  on host). Table in TESTING.md.

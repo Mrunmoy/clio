@@ -20,3 +20,27 @@
 CI (`.github/workflows/ci.yml`) runs all of the above except long fuzz and soak campaigns,
 which run daily in `scheduled.yml` together with a coverage report. Results achieved so far,
 with dates and durations, are recorded in ENGINEERING_JOURNAL.md.
+
+## Line coverage (host, GCC, 2026-12-07)
+
+From the `host-coverage` preset: lines in `src/` executed by the host test suite. Target-only
+code (Cortex-M/A entry stubs and register access, ARMv6-M atomics) is not built on the host and
+is exercised by the QEMU tests instead, which are not counted here.
+
+| Module | Lines hit | Coverage |
+|---|---|---|
+| adapters | 103/146 | 70.5% |
+| buffer | 151/156 | 96.8% |
+| compat | 256/299 | 85.6% |
+| core | 316/360 | 87.8% |
+| crash | 1084/1292 | 83.9% |
+| distributed | 443/455 | 97.4% |
+| flight_recorder | 458/478 | 95.8% |
+| journal | 430/457 | 94.1% |
+| log | 222/235 | 94.5% |
+| metrics | 420/449 | 93.5% |
+| profile | 343/349 | 98.3% |
+| sinks | 857/937 | 91.5% |
+| syslog | 677/690 | 98.1% |
+| trace | 255/264 | 96.6% |
+| total | 6015/6567 | 91.6% |
