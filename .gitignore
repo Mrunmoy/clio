@@ -1,0 +1,26 @@
+build/
+build-*/
+dist/
+out/
+.cache/
+compile_commands.json
+
+# Downloaded specifications (reproducible via tools/fetch_specifications.py; not redistributed)
+specs/downloads/
+
+# Fuzzing and soak outputs
+fuzz/artifacts/
+fuzz/corpus-work/
+soak-results/
+
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Testing/
