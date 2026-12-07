@@ -57,12 +57,10 @@ static inline void clio_irq_restore(uint32_t primask)
         clio_irq_restore(s);                                                                       \
         return old;                                                                                \
     }                                                                                              \
-    bool clio_atomic_cas_##N(volatile void* p, void* expected, T desired, bool weak, int ms,     \
-                             int mf) __asm__("__atomic_compare_exchange_" #N);                     \
-    bool clio_atomic_cas_##N(volatile void* p, void* expected, T desired, bool weak, int ms,     \
-                             int mf)                                                               \
+    bool clio_atomic_cas_##N(volatile void* p, void* expected, T desired, int ms, int mf)          \
+        __asm__("__atomic_compare_exchange_" #N);                                                  \
+    bool clio_atomic_cas_##N(volatile void* p, void* expected, T desired, int ms, int mf)          \
     {                                                                                              \
-        (void)weak;                                                                                \
         (void)ms;                                                                                  \
         (void)mf;                                                                                  \
         uint32_t s = clio_irq_save();                                                              \

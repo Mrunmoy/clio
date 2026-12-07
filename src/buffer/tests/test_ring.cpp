@@ -295,3 +295,172 @@ TEST(Ring, ConcurrentProducersIntegrityAndAccounting)
     EXPECT_EQ(r.stats().dropped_no_space, rejected.load());
     EXPECT_FALSE(r.corrupt());
 }
+
+TEST(Ring, AbaLateCommitAndAbortRejectedAfterSlotReuse)
+{
+    arena a;
+    mpsc_ring r;
+    ASSERT_EQ(r.init(a.bytes, 128), status::ok);
+    // Reserve slot A at offset 0 (generation 0), stall it, recover and drain it.
+    auto slot_a = r.reserve(16);
+    ASSERT_TRUE(slot_a);
+    ASSERT_EQ(slot_a.offset, 0U);
+    EXPECT_TRUE(r.recover_stalled());
+    EXPECT_EQ(r.peek().data, nullptr); // skips discarded slot A
+    EXPECT_TRUE(r.empty());
+
+    // Advance head around the ring so the next reservation lands at offset 0 in generation 1.
+    while (true)
+    {
+        auto probe = r.reserve(16);
+        ASSERT_TRUE(probe);
+        if (probe.offset == 0U)
+        {
+            // This is slot B at offset 0, same size 16, new generation!
+            ASSERT_NE(probe.gen, slot_a.gen);
+            std::memcpy(probe.data, "BBBBBBBBBBBBBBBB", 16);
+            // Late commit and abort from stalled slot A must fail and must not touch slot B.
+            EXPECT_EQ(r.commit(slot_a), status::no_space);
+            r.abort(slot_a);
+            EXPECT_EQ(r.stats().aborted, 0U);
+            EXPECT_EQ(r.peek().data, nullptr); // slot B is still uncommitted
+            // Now legitimately commit slot B.
+            ASSERT_EQ(r.commit(probe), status::ok);
+            auto v = r.peek();
+            ASSERT_NE(v.data, nullptr);
+            EXPECT_EQ(v.size, 16U);
+            EXPECT_EQ(std::memcmp(v.data, "BBBBBBBBBBBBBBBB", 16), 0);
+            r.pop();
+            break;
+        }
+        ASSERT_EQ(r.commit(probe), status::ok);
+        ASSERT_NE(r.peek().data, nullptr);
+        r.pop();
+    }
+    EXPECT_TRUE(r.empty());
+    EXPECT_FALSE(r.corrupt());
+}
+
+TEST(Ring, UninitializedAndZeroLengthReserveDoNotCountTooLarge)
+{
+    mpsc_ring uninit;
+    EXPECT_EQ(uninit.max_payload(), 0U);
+    EXPECT_FALSE(uninit.reserve(0));
+    EXPECT_FALSE(uninit.reserve(16));
+    EXPECT_EQ(uninit.stats().dropped_too_large, 0U);
+    EXPECT_EQ(uninit.peek().data, nullptr);
+    uninit.pop();
+    EXPECT_FALSE(uninit.recover_stalled());
+    uninit.recover_all();
+
+    arena a;
+    mpsc_ring r;
+    ASSERT_EQ(r.init(a.bytes, 128), status::ok);
+    EXPECT_FALSE(r.reserve(0));
+    EXPECT_EQ(r.stats().dropped_too_large, 0U);
+}
+
+TEST(Ring, PopGuardsPadAndCorruptHeader)
+{
+    arena a;
+    mpsc_ring r;
+    ASSERT_EQ(r.init(a.bytes, 128), status::ok);
+    // pop() on empty ring is a no-op.
+    r.pop();
+    EXPECT_TRUE(r.empty());
+
+    // Create a padding slot at the end of the ring: write 100 bytes (header 4 + 100 = 104,
+    // leaving 24 bytes at tail), consume it, then write 40 bytes (needs 44 > 24 -> pad at 104).
+    std::vector<std::uint8_t> d100(56, 0x11);
+    ASSERT_EQ(r.write(d100.data(), 56), status::ok); // 60 bytes: [0..60)
+    (void)r.peek();
+    r.pop();
+    ASSERT_EQ(r.write(d100.data(), 40), status::ok); // 44 bytes: [60..104)
+    (void)r.peek();
+    r.pop();
+    // Now m_consumer_tail = 104. Writing 40 bytes puts a k_pad slot at 104 and record at 0.
+    ASSERT_EQ(r.write(d100.data(), 40), status::ok);
+    // Calling pop() before peek() hits the k_pad slot and must NOT pop it.
+    const std::uint32_t used_before = r.used_bytes();
+    r.pop();
+    EXPECT_EQ(r.used_bytes(), used_before);
+    // peek() skips the pad slot and returns the 40-byte record.
+    auto v = r.peek();
+    ASSERT_NE(v.data, nullptr);
+    EXPECT_EQ(v.size, 40U);
+    r.pop();
+    EXPECT_TRUE(r.empty());
+
+    // Corrupt a committed header's length so off + slot > m_cap, then call pop().
+    ASSERT_EQ(r.write("hello", 5), status::ok);
+    const std::uint32_t bad_hdr =
+        clio::buffer::detail::k_committed | (1000U << clio::buffer::detail::k_len_shift);
+    // Record is at offset 44 (after 44-byte record at 0..44).
+    std::memcpy(a.bytes + 44, &bad_hdr, sizeof bad_hdr);
+    r.pop();
+    EXPECT_TRUE(r.corrupt());
+    EXPECT_EQ(r.peek().data, nullptr);
+    EXPECT_FALSE(r.recover_stalled());
+}
+
+TEST(Ring, InitResetsCorruptAndStats)
+{
+    arena a;
+    mpsc_ring r;
+    ASSERT_EQ(r.init(a.bytes, 128), status::ok);
+    ASSERT_EQ(r.write("abc", 3), status::ok);
+    EXPECT_FALSE(r.reserve(r.max_payload() + 1));
+    auto res = r.reserve(8);
+    ASSERT_TRUE(res);
+    r.abort(res);
+    // Corrupt header at offset 0 to set m_corrupt.
+    const std::uint32_t bad_hdr =
+        clio::buffer::detail::k_committed | (500U << clio::buffer::detail::k_len_shift);
+    std::memcpy(a.bytes, &bad_hdr, sizeof bad_hdr);
+    EXPECT_EQ(r.peek().data, nullptr);
+    ASSERT_TRUE(r.corrupt());
+    ASSERT_GT(r.stats().committed, 0U);
+    ASSERT_GT(r.stats().dropped_too_large, 0U);
+    ASSERT_GT(r.stats().aborted, 0U);
+
+    // Re-init must reset m_corrupt and all stats counters.
+    ASSERT_EQ(r.init(a.bytes, 128), status::ok);
+    EXPECT_FALSE(r.corrupt());
+    auto s = r.stats();
+    EXPECT_EQ(s.committed, 0U);
+    EXPECT_EQ(s.dropped_no_space, 0U);
+    EXPECT_EQ(s.dropped_too_large, 0U);
+    EXPECT_EQ(s.aborted, 0U);
+    EXPECT_EQ(s.abandoned, 0U);
+    EXPECT_EQ(s.high_water, 0U);
+}
+
+TEST(Ring, RecoverAllHandlesEmptyStallWindowAndCorrupt)
+{
+    arena a;
+    mpsc_ring r;
+    ASSERT_EQ(r.init(a.bytes, 128), status::ok);
+    auto stalled = r.reserve(16);
+    ASSERT_TRUE(stalled);
+    // Simulate a producer dying before writing the k_reserved header (k_empty stall window).
+    std::uint32_t zero = 0;
+    std::memcpy(a.bytes + stalled.offset, &zero, sizeof zero);
+    EXPECT_FALSE(r.recover_stalled());
+    EXPECT_EQ(r.peek().data, nullptr);
+
+    // Quiescent recover_all() resets the ring and makes it usable again.
+    r.recover_all();
+    EXPECT_TRUE(r.empty());
+    EXPECT_FALSE(r.corrupt());
+    EXPECT_EQ(r.used_bytes(), 0U);
+    EXPECT_EQ(r.stats().abandoned, 1U);
+
+    ASSERT_EQ(r.write("ok", 2), status::ok);
+    auto v = r.peek();
+    ASSERT_NE(v.data, nullptr);
+    EXPECT_EQ(v.size, 2U);
+    EXPECT_EQ(std::memcmp(v.data, "ok", 2), 0);
+    r.pop();
+    EXPECT_TRUE(r.empty());
+}
+

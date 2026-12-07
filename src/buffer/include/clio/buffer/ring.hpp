@@ -19,6 +19,7 @@
 //
 // Memory layout: every slot starts at a 4-byte aligned offset with a 32-bit header
 //   bits 0..1 state (0 empty, 1 reserved, 2 committed, 3 discarded), bit 2 padding,
+//   bits 3..7 5-bit generation tag ((slot_pos / capacity) & 0x1F) for ABA protection,
 //   bits 8..31 payload length.
 // Released space is zeroed by the consumer so a header that has not yet been written reads as
 // empty.
@@ -87,6 +88,8 @@ inline constexpr std::uint32_t k_reserved = 1U;
 inline constexpr std::uint32_t k_committed = 2U;
 inline constexpr std::uint32_t k_discarded = 3U;
 inline constexpr std::uint32_t k_pad = 1U << 2U;
+inline constexpr std::uint32_t k_gen_shift = 3U;
+inline constexpr std::uint32_t k_gen_mask = 0x1FU;
 inline constexpr std::uint32_t k_len_shift = 8U;
 inline constexpr std::uint32_t k_max_len = (1U << 24U) - 1U;
 
@@ -101,6 +104,7 @@ struct reservation
     std::uint8_t* data = nullptr;
     std::uint32_t size = 0;
     std::uint32_t offset = 0; // header offset inside the ring
+    std::uint8_t gen = 0;     // 5-bit wrap generation tag
 
     [[nodiscard]] explicit operator bool() const noexcept
     {
@@ -140,6 +144,13 @@ public:
         m_head.store(0, std::memory_order_relaxed);
         m_tail.store(0, std::memory_order_release);
         m_consumer_tail = 0;
+        m_corrupt = false;
+        m_committed.store(0, std::memory_order_relaxed);
+        m_dropped_no_space.store(0, std::memory_order_relaxed);
+        m_dropped_too_large.store(0, std::memory_order_relaxed);
+        m_aborted.store(0, std::memory_order_relaxed);
+        m_abandoned.store(0, std::memory_order_relaxed);
+        m_high_water.store(0, std::memory_order_relaxed);
         return status::ok;
     }
 
@@ -151,12 +162,21 @@ public:
     // Largest payload a single reservation can hold.
     [[nodiscard]] std::uint32_t max_payload() const noexcept
     {
-        return m_cap / 2U - 4U;
+        if (m_cap < 8U)
+        {
+            return 0U;
+        }
+        const std::uint32_t half = m_cap / 2U - 4U;
+        return half > detail::k_max_len ? detail::k_max_len : half;
     }
 
     [[nodiscard]] reservation reserve(std::uint32_t len, bool high_priority = false) noexcept
     {
-        if (m_mem == nullptr || len == 0 || len > max_payload() || len > detail::k_max_len)
+        if (m_mem == nullptr || len == 0)
+        {
+            return {};
+        }
+        if (len > max_payload() || len > detail::k_max_len)
         {
             saturating_increment(m_dropped_too_large);
             return {};
@@ -188,19 +208,31 @@ public:
             store_header((pos & m_mask), detail::k_committed | detail::k_pad |
                                              ((pad - 4U) << detail::k_len_shift));
         }
-        const std::uint32_t off = (pos + pad) & m_mask;
-        header_ref(off).store(detail::k_reserved | (len << detail::k_len_shift),
+        const std::uint32_t slot_pos = pos + pad;
+        const std::uint32_t off = slot_pos & m_mask;
+        const std::uint8_t gen =
+            static_cast<std::uint8_t>((slot_pos / m_cap) & detail::k_gen_mask);
+        const std::uint32_t gen_bits = static_cast<std::uint32_t>(gen) << detail::k_gen_shift;
+        header_ref(off).store(detail::k_reserved | gen_bits | (len << detail::k_len_shift),
                               std::memory_order_relaxed);
-        return {m_mem + off + 4U, len, off};
+        return {m_mem + off + 4U, len, off, gen};
     }
 
     // Publishes the record. Returns status::no_space if the reservation had been discarded by
     // recover_stalled(); the payload is then lost and counted as abandoned.
     status commit(const reservation& r) noexcept
     {
+        if (!r || m_mem == nullptr || r.offset + 4U > m_cap)
+        {
+            return status::no_space;
+        }
         std::uint32_t& word = header_word(r.offset);
-        const std::uint32_t reserved = detail::k_reserved | (r.size << detail::k_len_shift);
-        const std::uint32_t committed = detail::k_committed | (r.size << detail::k_len_shift);
+        const std::uint32_t gen_bits =
+            static_cast<std::uint32_t>(r.gen & detail::k_gen_mask) << detail::k_gen_shift;
+        const std::uint32_t reserved =
+            detail::k_reserved | gen_bits | (r.size << detail::k_len_shift);
+        const std::uint32_t committed =
+            detail::k_committed | gen_bits | (r.size << detail::k_len_shift);
         if (lock_free_sync::cas_state(word, reserved, committed))
         {
             saturating_increment(m_committed);
@@ -211,9 +243,17 @@ public:
 
     void abort(const reservation& r) noexcept
     {
+        if (!r || m_mem == nullptr || r.offset + 4U > m_cap)
+        {
+            return;
+        }
         std::uint32_t& word = header_word(r.offset);
-        const std::uint32_t reserved = detail::k_reserved | (r.size << detail::k_len_shift);
-        const std::uint32_t discarded = detail::k_discarded | (r.size << detail::k_len_shift);
+        const std::uint32_t gen_bits =
+            static_cast<std::uint32_t>(r.gen & detail::k_gen_mask) << detail::k_gen_shift;
+        const std::uint32_t reserved =
+            detail::k_reserved | gen_bits | (r.size << detail::k_len_shift);
+        const std::uint32_t discarded =
+            detail::k_discarded | gen_bits | (r.size << detail::k_len_shift);
         if (lock_free_sync::cas_state(word, reserved, discarded))
         {
             saturating_increment(m_aborted);
@@ -236,6 +276,10 @@ public:
     // discarded slots, or an empty view if the oldest reservation is not yet committed.
     [[nodiscard]] record_view peek() noexcept
     {
+        if (m_mem == nullptr || m_corrupt)
+        {
+            return {};
+        }
         const std::uint32_t h = m_head.load(std::memory_order_acquire);
         while (m_consumer_tail != h)
         {
@@ -268,20 +312,45 @@ public:
     // Releases the record returned by the last peek().
     void pop() noexcept
     {
-        const std::uint32_t off = m_consumer_tail & m_mask;
-        const std::uint32_t hdr = header_ref(off).load(std::memory_order_acquire);
-        if ((hdr & detail::k_state_mask) != detail::k_committed)
+        if (m_mem == nullptr || m_corrupt)
         {
             return;
         }
-        release_slot(off, detail::align4(4U + (hdr >> detail::k_len_shift)));
+        const std::uint32_t h = m_head.load(std::memory_order_acquire);
+        if (m_consumer_tail == h)
+        {
+            return;
+        }
+        const std::uint32_t off = m_consumer_tail & m_mask;
+        const std::uint32_t hdr = header_ref(off).load(std::memory_order_acquire);
+        if ((hdr & detail::k_state_mask) != detail::k_committed || (hdr & detail::k_pad) != 0)
+        {
+            return;
+        }
+        const std::uint32_t len = hdr >> detail::k_len_shift;
+        const std::uint32_t slot = detail::align4(4U + len);
+        if (off + slot > m_cap || slot > h - m_consumer_tail)
+        {
+            m_corrupt = true;
+            return;
+        }
+        release_slot(off, slot);
     }
 
     // Discards the oldest reservation if it is still uncommitted. Call only when the platform
     // knows its producer can no longer run (terminated task, reset recovery). Returns true if a
     // reservation was discarded.
+    //
+    // Note on the k_empty stall window: if a producer died after advancing m_head via CAS but
+    // before storing the k_reserved slot header, the header remains k_empty and its length is
+    // unknown; recover_stalled() cannot skip a single slot in that state and returns false.
+    // Call recover_all() once all producers are quiescent to reset the ring.
     bool recover_stalled() noexcept
     {
+        if (m_mem == nullptr || m_corrupt)
+        {
+            return false;
+        }
         const std::uint32_t h = m_head.load(std::memory_order_acquire);
         if (m_consumer_tail == h)
         {
@@ -295,6 +364,13 @@ public:
         {
             return false;
         }
+        const std::uint32_t len = hdr >> detail::k_len_shift;
+        const std::uint32_t slot = detail::align4(4U + len);
+        if (off + slot > m_cap || slot > h - m_consumer_tail)
+        {
+            m_corrupt = true;
+            return false;
+        }
         const std::uint32_t discarded =
             (hdr & ~detail::k_state_mask) | detail::k_discarded;
         if (ref.compare_exchange_strong(hdr, discarded, std::memory_order_acq_rel))
@@ -305,6 +381,26 @@ public:
         return false;
     }
 
+    // Quiescent recovery: discards all buffered records and resets indices and corruption state.
+    // Must only be called when no producer or consumer is concurrently accessing the ring
+    // (for example, to recover from the k_empty stall window or after corruption).
+    void recover_all() noexcept
+    {
+        if (m_mem == nullptr)
+        {
+            return;
+        }
+        if (m_consumer_tail != m_head.load(std::memory_order_acquire))
+        {
+            saturating_increment(m_abandoned);
+        }
+        std::memset(m_mem, 0, m_cap);
+        m_head.store(0, std::memory_order_relaxed);
+        m_tail.store(0, std::memory_order_release);
+        m_consumer_tail = 0;
+        m_corrupt = false;
+    }
+
     [[nodiscard]] bool empty() const noexcept
     {
         return m_consumer_tail == m_head.load(std::memory_order_acquire);
@@ -312,7 +408,10 @@ public:
 
     [[nodiscard]] std::uint32_t used_bytes() const noexcept
     {
-        return m_head.load(std::memory_order_acquire) - m_tail.load(std::memory_order_acquire);
+        const std::uint32_t t = m_tail.load(std::memory_order_acquire);
+        const std::uint32_t h = m_head.load(std::memory_order_acquire);
+        const std::uint32_t used = h - t;
+        return used > m_cap ? m_cap : used;
     }
 
     [[nodiscard]] bool corrupt() const noexcept

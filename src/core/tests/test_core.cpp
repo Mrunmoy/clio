@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
 #include "clio/core/clock.hpp"
+#include "clio/core/descriptor.hpp"
 #include "clio/core/hash.hpp"
 #include "clio/core/types.hpp"
 
@@ -69,3 +70,15 @@ TEST(Core, StatusNames)
     EXPECT_TRUE(ok(status::truncated));
     EXPECT_FALSE(ok(status::no_space));
 }
+
+TEST(Core, DescriptorMakeProducesValidLayout)
+{
+    using desc_t = detail::descriptor<wire::kind::log, "mod", CLIO_LEVEL_EMERGENCY, "hello {}",
+                                      "file.cpp", 42, detail::type_list<std::uint32_t>, "">;
+    constexpr auto bytes = desc_t::make();
+    static_assert(bytes[0] == 'C' && bytes[1] == 'L' && bytes[2] == 'D' && bytes[3] == '1');
+    static_assert(bytes[7] == CLIO_LEVEL_EMERGENCY);
+    static_assert(bytes[16] == 1); // sig::count
+    EXPECT_EQ(bytes.size(), desc_t::size);
+}
+

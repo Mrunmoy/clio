@@ -208,3 +208,159 @@ TEST_F(LoggerTest, SessionRecord)
     EXPECT_EQ(a.u, 0U); // uncertainty_ns of the fixture domain
     EXPECT_EQ(r.remaining(), 0U);
 }
+
+TEST_F(LoggerTest, TruncatedStringAndBytesPreserveSubsequentArguments)
+{
+    std::string big(CLIO_MAX_STRING_ARG + 40, 'z');
+    detail::site s{1, 1, 2, wire::kind::log};
+    EXPECT_EQ(lg.emit(s, big.c_str(), 42U, "after"), status::truncated);
+    auto p = next();
+    EXPECT_TRUE(p.h.flags & wire::f_truncated);
+    ASSERT_EQ(p.h.argc, 3U);
+    wire::reader r(p.args.data, p.args.size);
+    wire::arg_value a{};
+    ASSERT_EQ(wire::read_arg(r, a), status::ok);
+    EXPECT_EQ(a.t, wire::tag::str);
+    EXPECT_EQ(a.b.size, static_cast<std::size_t>(CLIO_MAX_STRING_ARG));
+    ASSERT_EQ(wire::read_arg(r, a), status::ok);
+    EXPECT_EQ(a.t, wire::tag::uint);
+    EXPECT_EQ(a.u, 42U);
+    ASSERT_EQ(wire::read_arg(r, a), status::ok);
+    EXPECT_EQ(a.t, wire::tag::str);
+    EXPECT_EQ(std::string(reinterpret_cast<const char*>(a.b.data), a.b.size), "after");
+    EXPECT_EQ(r.remaining(), 0U);
+
+    // Same for truncated bytes_arg followed by another argument.
+    std::vector<std::uint8_t> big_bytes(CLIO_MAX_STRING_ARG + 20, 0xAB);
+    EXPECT_EQ(lg.emit(s, bytes_arg{big_bytes.data(), big_bytes.size()}, -7), status::truncated);
+    p = next();
+    EXPECT_TRUE(p.h.flags & wire::f_truncated);
+    ASSERT_EQ(p.h.argc, 2U);
+    wire::reader rb(p.args.data, p.args.size);
+    ASSERT_EQ(wire::read_arg(rb, a), status::ok);
+    EXPECT_EQ(a.t, wire::tag::bytes);
+    EXPECT_EQ(a.b.size, static_cast<std::size_t>(CLIO_MAX_STRING_ARG));
+    ASSERT_EQ(wire::read_arg(rb, a), status::ok);
+    EXPECT_EQ(a.t, wire::tag::sint);
+    EXPECT_EQ(a.s, -7);
+    EXPECT_EQ(rb.remaining(), 0U);
+}
+
+TEST_F(LoggerTest, NullPointerSafetyAndEmptyStringView)
+{
+    detail::site s{1, 1, 2, wire::kind::log};
+    const char* null_cstr = nullptr;
+    std::string_view empty_sv{};
+    ASSERT_EQ(lg.emit(s, empty_sv, null_cstr, bytes_arg{nullptr, 12}), status::ok);
+    auto p = next();
+    ASSERT_EQ(p.h.argc, 3U);
+    wire::reader r(p.args.data, p.args.size);
+    wire::arg_value a{};
+    ASSERT_EQ(wire::read_arg(r, a), status::ok);
+    EXPECT_EQ(a.t, wire::tag::str);
+    EXPECT_EQ(a.b.size, 0U); // default-constructed string_view encodes as "", not "(null)"
+    ASSERT_EQ(wire::read_arg(r, a), status::ok);
+    EXPECT_EQ(a.t, wire::tag::str);
+    EXPECT_EQ(std::string(reinterpret_cast<const char*>(a.b.data), a.b.size), "(null)");
+    ASSERT_EQ(wire::read_arg(r, a), status::ok);
+    EXPECT_EQ(a.t, wire::tag::bytes);
+    EXPECT_EQ(a.b.size, 0U);
+    EXPECT_EQ(r.remaining(), 0U);
+
+    // emit_raw rejects non-zero length with null payload, accepts zero-length null payload.
+    wire::header h{};
+    h.k = wire::kind::trace;
+    h.lvl = CLIO_LEVEL_INFO;
+    EXPECT_EQ(lg.emit_raw(h, nullptr, 8, 1), status::invalid_argument);
+    EXPECT_EQ(lg.emit_raw(h, nullptr, 0, 0), status::ok);
+    (void)next();
+
+    // emit_session rejects non-zero sizes with null pointers, accepts empty/null.
+    EXPECT_EQ(log::emit_session(lg, {nullptr, 4}, 1, nullptr, 0), status::invalid_argument);
+    EXPECT_EQ(log::emit_session(lg, {nullptr, 0}, 1, nullptr, 1), status::invalid_argument);
+    EXPECT_EQ(log::emit_session(lg, {nullptr, 0}, 1, nullptr, 0), status::ok);
+    (void)next();
+}
+
+TEST_F(LoggerTest, EmitTextTruncatesCleanlyAtBoundaries)
+{
+    // Long text exceeds CLIO_MAX_EVENT_SIZE and must be truncated cleanly with exact ULEB length.
+    std::string long_text(CLIO_MAX_EVENT_SIZE + 500, 'T');
+    EXPECT_EQ(lg.emit_text(9, level::info, 1, long_text), status::truncated);
+    auto p = next();
+    EXPECT_TRUE(p.h.flags & wire::f_truncated);
+    EXPECT_LE(p.record_size, static_cast<std::size_t>(CLIO_MAX_EVENT_SIZE));
+    wire::reader r(p.args.data, p.args.size);
+    wire::arg_value a{};
+    ASSERT_EQ(wire::read_arg(r, a), status::ok);
+    EXPECT_EQ(a.t, wire::tag::str);
+    EXPECT_GT(a.b.size, 0U);
+    EXPECT_EQ(r.remaining(), 0U);
+
+    // Default-constructed string_view{} is also safe.
+    EXPECT_EQ(lg.emit_text(9, level::info, 2, std::string_view{}), status::ok);
+    p = next();
+    wire::reader r2(p.args.data, p.args.size);
+    ASSERT_EQ(wire::read_arg(r2, a), status::ok);
+    EXPECT_EQ(a.t, wire::tag::str);
+    EXPECT_EQ(a.b.size, 0U);
+    EXPECT_EQ(r2.remaining(), 0U);
+}
+
+TEST(Logger, FilterSamplingGlobalAndPerModule)
+{
+    log::filter f;
+    f.set_global(level::info);
+    f.set_global_sample(3);
+
+    // Level-filtered records do not advance the sampling counter.
+    EXPECT_FALSE(f.admits(0, CLIO_LEVEL_DEBUG));
+    EXPECT_FALSE(f.admits(0, CLIO_LEVEL_DEBUG));
+
+    // Out of 9 admitted-level checks, exactly 3 pass (0, 3, 6).
+    int passed = 0;
+    for (int i = 0; i < 9; ++i)
+    {
+        if (f.admits(0, CLIO_LEVEL_INFO))
+        {
+            ++passed;
+        }
+    }
+    EXPECT_EQ(passed, 3);
+
+    // Per-module sampling overrides global sampling.
+    ASSERT_EQ(f.set_module_sample(2, 2), status::ok);
+    int mod2_passed = 0;
+    for (int i = 0; i < 6; ++i)
+    {
+        if (f.admits(2, CLIO_LEVEL_INFO))
+        {
+            ++mod2_passed;
+        }
+    }
+    EXPECT_EQ(mod2_passed, 3);
+
+    // Module sample rate of 1 overrides global sampling and admits every record.
+    ASSERT_EQ(f.set_module_sample(2, 1), status::ok);
+    for (int i = 0; i < 5; ++i)
+    {
+        EXPECT_TRUE(f.admits(2, CLIO_LEVEL_INFO));
+    }
+
+    // Clearing module sample reverts to inheriting global 1-in-3 sampling.
+    ASSERT_EQ(f.clear_module_sample(2), status::ok);
+    f.set_global_sample(3);
+    int inherited_passed = 0;
+    for (int i = 0; i < 6; ++i)
+    {
+        if (f.admits(2, CLIO_LEVEL_INFO))
+        {
+            ++inherited_passed;
+        }
+    }
+    EXPECT_EQ(inherited_passed, 2);
+
+    EXPECT_EQ(f.set_module_sample(CLIO_MAX_MODULES + 1, 2), status::invalid_argument);
+    EXPECT_EQ(f.clear_module_sample(CLIO_MAX_MODULES + 1), status::invalid_argument);
+}
+

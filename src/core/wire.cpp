@@ -161,6 +161,10 @@ status parse_record(bytes_view in, parsed_record& out) noexcept
     {
         return status::corrupt;
     }
+    if (out.h.lvl > CLIO_LEVEL_EMERGENCY)
+    {
+        return status::corrupt;
+    }
     out.h.k = static_cast<kind>(k);
     if (out.h.body_len > r.remaining())
     {
@@ -200,6 +204,15 @@ status read_arg(reader& r, arg_value& out) noexcept
     switch (out.t)
     {
         case tag::boolean:
+        {
+            std::uint8_t v = 0;
+            if (!r.u8(v) || v > 1U)
+            {
+                return status::corrupt;
+            }
+            out.u = v;
+            return status::ok;
+        }
         case tag::character:
         {
             std::uint8_t v = 0;
@@ -332,8 +345,10 @@ std::size_t cobs_encode(const std::uint8_t* src, std::size_t n, std::uint8_t* ds
     return out;
 }
 
-std::size_t cobs_decode(const std::uint8_t* src, std::size_t n, std::uint8_t* dst,
-                        std::size_t cap) noexcept
+namespace
+{
+std::size_t cobs_decode_status(const std::uint8_t* src, std::size_t n, std::uint8_t* dst,
+                               std::size_t cap, status& st) noexcept
 {
     std::size_t in = 0;
     std::size_t out = 0;
@@ -342,12 +357,19 @@ std::size_t cobs_decode(const std::uint8_t* src, std::size_t n, std::uint8_t* ds
         const std::uint8_t code = src[in++];
         if (code == 0)
         {
+            st = status::corrupt;
             return 0;
         }
         for (std::uint8_t i = 1; i < code; ++i)
         {
-            if (in >= n || src[in] == 0 || out >= cap)
+            if (in >= n || src[in] == 0)
             {
+                st = status::corrupt;
+                return 0;
+            }
+            if (out >= cap)
+            {
+                st = status::no_space;
                 return 0;
             }
             dst[out++] = src[in++];
@@ -356,12 +378,22 @@ std::size_t cobs_decode(const std::uint8_t* src, std::size_t n, std::uint8_t* ds
         {
             if (out >= cap)
             {
+                st = status::no_space;
                 return 0;
             }
             dst[out++] = 0;
         }
     }
+    st = status::ok;
     return out;
+}
+} // namespace
+
+std::size_t cobs_decode(const std::uint8_t* src, std::size_t n, std::uint8_t* dst,
+                        std::size_t cap) noexcept
+{
+    status st = status::ok;
+    return cobs_decode_status(src, n, dst, cap, st);
 }
 
 std::size_t frame_record(bytes_view record, std::uint8_t* dst, std::size_t cap) noexcept
@@ -417,7 +449,16 @@ std::size_t frame_record(bytes_view record, std::uint8_t* dst, std::size_t cap) 
 std::size_t unframe_record(bytes_view frame, std::uint8_t* dst, std::size_t cap,
                            status& st) noexcept
 {
-    const std::size_t n = cobs_decode(frame.data, frame.size, dst, cap);
+    if ((frame.data == nullptr && frame.size != 0) || (dst == nullptr && cap != 0))
+    {
+        st = status::invalid_argument;
+        return 0;
+    }
+    const std::size_t n = cobs_decode_status(frame.data, frame.size, dst, cap, st);
+    if (st != status::ok)
+    {
+        return 0;
+    }
     if (n < k_header_size + 4)
     {
         st = status::corrupt;

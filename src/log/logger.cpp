@@ -16,6 +16,11 @@ std::atomic<std::uint32_t> g_no_logger{0};
 status emit_session(logger& l, bytes_view build_id, std::uint64_t boot_id,
                     const clock_domain* domains, std::size_t domain_count) noexcept
 {
+    if ((build_id.size != 0 && build_id.data == nullptr) ||
+        (domain_count != 0 && domains == nullptr))
+    {
+        return status::invalid_argument;
+    }
     std::uint8_t buf[CLIO_MAX_EVENT_SIZE];
     wire::writer w(buf, sizeof buf);
     auto put_u = [&](std::uint64_t v) {

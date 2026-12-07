@@ -144,6 +144,9 @@ struct descriptor
 
     static constexpr std::array<std::uint8_t, size> make() noexcept
     {
+        static_assert(size <= 0xFFFFU, "Clio descriptor exceeds maximum 16-bit size");
+        static_assert(sig::count <= 0xFFU, "Clio descriptor exceeds maximum 8-bit argument count");
+        static_assert(Lvl <= CLIO_LEVEL_EMERGENCY, "Clio descriptor level out of range");
         std::array<std::uint8_t, size> b{};
         std::size_t p = 0;
         auto put8 = [&](std::uint32_t v) { b[p++] = static_cast<std::uint8_t>(v); };
