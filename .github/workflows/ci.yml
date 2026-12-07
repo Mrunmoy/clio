@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APT_HOST: ninja-build clang llvm g++ python3-venv rsyslog
+
+jobs:
+  host:
+    name: Host ${{ matrix.preset }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [host-debug, host-release, host-clang, host-sanitizers, host-tsan]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${APT_HOST} gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+      - name: Build and test
+        run: tools/build.sh ${{ matrix.preset }}
+
+  aarch64:
+    name: Linux AArch64 (qemu-aarch64 user mode)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build g++-aarch64-linux-gnu qemu-user
+      - name: Build and test
+        run: tools/build.sh aarch64-linux
+
+  embedded:
+    name: Cortex-M/A builds and QEMU system emulation
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build gcc-arm-none-eabi \
+            libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib qemu-system-arm python3-venv
+      - name: Host tools
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -e "host[elf]"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Library builds
+        run: tools/build.sh --no-test arm-cortex-m0plus arm-cortex-m3 arm-cortex-m4 arm-cortex-m7 arm-cortex-a9
+      - name: QEMU crash capture (emulated, not hardware)
+        run: tests/qemu/crash/run.sh
+      - name: QEMU acceptance demo (emulated, not hardware)
+        run: examples/qemu_acceptance/run.sh
+
+  host-tools:
+    name: Host tools (Python)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e "host[test]"
+      - name: Test
+        run: python -m pytest -q host/tests
+
+  fuzz-smoke:
+    name: libFuzzer smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build clang llvm
+      - name: Build and run each target briefly
+        run: tools/build.sh host-fuzz
+
+  package:
+    name: Install and find_package consumer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Package
+        run: tools/package.sh host-release

@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+
+# Release on a merged pull request to main after CI succeeded, or by manual dispatch.
+# Mirrors the Charon/Iris convention: SemVer tag, patch auto-bump, artifacts + SHA256SUMS.
+# Nothing is published unless CI passed for the exact commit being released.
+
+name: Release
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag (e.g. v0.1.0). Empty: auto-bump the patch version."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  check-trigger:
+    name: Verify release trigger
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      release_sha: ${{ steps.check.outputs.release_sha }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_EVENT: ${{ github.event.workflow_run.event }}
+          WORKFLOW_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            if [[ "${REF_NAME}" != "main" ]]; then
+              echo "should_release=false" >> "${GITHUB_OUTPUT}"; echo "Releases only from main."; exit 0
+            fi
+            echo "should_release=true" >> "${GITHUB_OUTPUT}"
+            echo "release_sha=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if [[ "${WORKFLOW_CONCLUSION}" != "success" || "${WORKFLOW_EVENT}" != "push" ]]; then
+            echo "should_release=false" >> "${GITHUB_OUTPUT}"; exit 0
+          fi
+          merged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${WORKFLOW_SHA}/pulls" \
+            --jq '[.[] | select(.merged_at != null)] | length')"
+          if [[ "${merged}" -ge 1 ]]; then
+            echo "should_release=true" >> "${GITHUB_OUTPUT}"
+            echo "release_sha=${WORKFLOW_SHA}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "should_release=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+  release:
+    name: Build artifacts and publish
+    needs: check-trigger
+    if: needs.check-trigger.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-trigger.outputs.release_sha }}
+          fetch-depth: 0
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build gcc-arm-none-eabi \
+            libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib g++-aarch64-linux-gnu
+      - name: Determine version
+        id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_VERSION:-$(tools/release.sh next-version)}"
+          [[ "${tag}" == v* ]] || tag="v${tag}"
+          [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]] || { echo "bad tag ${tag}"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then echo "tag exists"; exit 1; fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+      - name: Validate and package
+        run: |
+          tools/build.sh host-release
+          tools/package.sh host-release
+          tools/package.sh arm-cortex-m4
+          tools/package.sh aarch64-linux
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          SHA: ${{ needs.check-trigger.outputs.release_sha }}
+        run: gh release create "${TAG}" dist/* --target "${SHA}" --title "${TAG}" --generate-notes
