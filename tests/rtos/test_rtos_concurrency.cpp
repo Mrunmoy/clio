@@ -208,6 +208,10 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
                 sim_rtos_context::tls_irq_id = 10U;
                 clio::trace::hooks::isr_exit(10U);
                 sim_rtos_context::tls_in_isr = false;
+                if ((n & 15U) == 0U)
+                {
+                    std::this_thread::yield();
+                }
             }
         });
 
