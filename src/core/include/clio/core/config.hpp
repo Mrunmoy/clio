@@ -88,6 +88,11 @@
 #ifndef CLIO_DISABLED_TYPECHECK
 #define CLIO_DISABLED_TYPECHECK 1
 #endif
+// 0 (default): 32-bit statistics counters (safe on 32-bit/constrained targets like Cortex-M0).
+// 1: 64-bit statistics counters for long-duration runs without periodic snapshot-and-reset.
+#ifndef CLIO_STATS_64BIT
+#define CLIO_STATS_64BIT 0
+#endif
 
 #ifndef CLIO_DEFAULT_LOG_LEVEL
 #define CLIO_DEFAULT_LOG_LEVEL CLIO_LEVEL_INFO

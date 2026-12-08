@@ -23,11 +23,18 @@
 namespace clio::log
 {
 
+#if CLIO_STATS_64BIT
+using stat_counter_t = std::uint64_t;
+#else
+using stat_counter_t = std::uint32_t;
+#endif
+
 struct logger_stats
 {
-    std::uint32_t emitted = 0;
-    std::uint32_t dropped = 0;   // ring full or record rejected
-    std::uint32_t truncated = 0; // emitted with shortened arguments
+    stat_counter_t emitted = 0;
+    stat_counter_t dropped = 0;          // ring full or record rejected
+    stat_counter_t truncated = 0;        // emitted with shortened arguments
+    stat_counter_t priority_dropped = 0; // dropped records at or above priority_level
 };
 
 // Runtime thresholds and optional 1-in-N sampling. Only instrumentation compiled in can be
@@ -240,7 +247,7 @@ public:
         w.raw(text.data(), n);
         if (w.overflow())
         {
-            saturating_increment(m_dropped);
+            count_drop(static_cast<std::uint8_t>(l));
             return status::no_space;
         }
         return publish(buf, w.size(), 1, cut);
@@ -253,7 +260,7 @@ public:
     {
         if (len != 0 && payload == nullptr)
         {
-            saturating_increment(m_dropped);
+            count_drop(h.lvl);
             return status::invalid_argument;
         }
         std::uint8_t buf[CLIO_MAX_EVENT_SIZE];
@@ -266,7 +273,7 @@ public:
         wire::write_optional(w, h, o);
         if (len > w.remaining())
         {
-            saturating_increment(m_dropped);
+            count_drop(h.lvl);
             return status::no_space;
         }
         w.raw(payload, len);
@@ -277,7 +284,19 @@ public:
     {
         return {m_emitted.load(std::memory_order_relaxed),
                 m_dropped.load(std::memory_order_relaxed),
-                m_truncated.load(std::memory_order_relaxed)};
+                m_truncated.load(std::memory_order_relaxed),
+                m_priority_dropped.load(std::memory_order_relaxed)};
+    }
+
+    // Atomically snapshots and resets all counters to zero. Callers on 32-bit targets can invoke
+    // this periodically to accumulate exact 64-bit totals without saturating or reconstructing
+    // the logger.
+    [[nodiscard]] logger_stats take_stats() noexcept
+    {
+        return {m_emitted.exchange(0, std::memory_order_relaxed),
+                m_dropped.exchange(0, std::memory_order_relaxed),
+                m_truncated.exchange(0, std::memory_order_relaxed),
+                m_priority_dropped.exchange(0, std::memory_order_relaxed)};
     }
 
     [[nodiscard]] buffer::mpsc_ring* ring() const noexcept
@@ -290,6 +309,24 @@ public:
     }
 
 private:
+    static void increment_stat(std::atomic<stat_counter_t>& c) noexcept
+    {
+#if CLIO_STATS_64BIT
+        c.fetch_add(1, std::memory_order_relaxed);
+#else
+        saturating_increment(c);
+#endif
+    }
+
+    void count_drop(std::uint8_t lvl) noexcept
+    {
+        increment_stat(m_dropped);
+        if (lvl >= m_priority_level.load(std::memory_order_relaxed))
+        {
+            increment_stat(m_priority_dropped);
+        }
+    }
+
     void fill_optional(wire::header& h, wire::optional_fields& o) const noexcept
     {
         if (m_clock != nullptr && m_clock->valid())
@@ -319,9 +356,14 @@ private:
 
     status publish(std::uint8_t* buf, std::size_t size, std::uint8_t argc, bool truncated) noexcept
     {
+        const bool high = buf[2] >= m_priority_level.load(std::memory_order_relaxed);
         if (m_ring == nullptr)
         {
-            saturating_increment(m_dropped);
+            increment_stat(m_dropped);
+            if (high)
+            {
+                increment_stat(m_priority_dropped);
+            }
             return status::detached;
         }
         const auto body = static_cast<std::uint16_t>(size - wire::k_header_size);
@@ -330,23 +372,30 @@ private:
         buf[3] = argc;
         buf[6] = static_cast<std::uint8_t>(body);
         buf[7] = static_cast<std::uint8_t>(body >> 8U);
-        const bool high = buf[2] >= m_priority_level.load(std::memory_order_relaxed);
         buffer::reservation r = m_ring->reserve(static_cast<std::uint32_t>(size), high);
         if (!r)
         {
-            saturating_increment(m_dropped);
+            increment_stat(m_dropped);
+            if (high)
+            {
+                increment_stat(m_priority_dropped);
+            }
             return status::no_space;
         }
         std::memcpy(r.data, buf, size);
         if (m_ring->commit(r) != status::ok)
         {
-            saturating_increment(m_dropped);
+            increment_stat(m_dropped);
+            if (high)
+            {
+                increment_stat(m_priority_dropped);
+            }
             return status::no_space;
         }
-        saturating_increment(m_emitted);
+        increment_stat(m_emitted);
         if (truncated)
         {
-            saturating_increment(m_truncated);
+            increment_stat(m_truncated);
             return status::truncated;
         }
         return status::ok;
@@ -491,9 +540,10 @@ private:
     const context_source* m_context = nullptr;
     std::atomic<std::uint8_t> m_priority_level{CLIO_LEVEL_ERROR};
     std::atomic<std::uint32_t> m_sequence{0};
-    std::atomic<std::uint32_t> m_emitted{0};
-    std::atomic<std::uint32_t> m_dropped{0};
-    std::atomic<std::uint32_t> m_truncated{0};
+    std::atomic<stat_counter_t> m_emitted{0};
+    std::atomic<stat_counter_t> m_dropped{0};
+    std::atomic<stat_counter_t> m_truncated{0};
+    std::atomic<stat_counter_t> m_priority_dropped{0};
 };
 
 // Emits a session record (docs/EVENT_FORMAT.md): format version, build id (<= 32 bytes used),
