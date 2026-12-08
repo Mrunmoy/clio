@@ -871,7 +871,7 @@ int run_bursty(std::uint64_t ops, double seconds, unsigned producers, std::uint3
                 const std::uint64_t first = next_c[p];
                 next_c[p] += recovery_per_prod;
                 threads.emplace_back(
-                    [p, first, recovery_per_prod, cycles_run]
+                    [p, first, cycles_run]
                     {
                         rng64 rng(g_seed ^ (std::uint64_t{p + 17U} * 0xBF58476D1CE4E5B9ULL) ^
                                   std::uint64_t{cycles_run});
