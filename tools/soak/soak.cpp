@@ -4,8 +4,9 @@
 // Integrity soak & realistic workload qualification runner for Clio.
 //
 // Workloads (--workload <mode>):
-//   overload         (default) Sustained saturation with exact drop accounting and integrity checks.
-//   loss-free        Paced producers within consumer capacity: asserts 0 drops, 100% delivery,
+//   overload         (default) Sustained saturation with exact drop accounting and integrity
+//   checks. loss-free        Paced producers within consumer capacity: asserts 0 drops, 100%
+//   delivery,
 //                    and reports p50/p99/max producer emit latency in ns.
 //   bursty           Alternating high-rate burst windows (exceeding ring) and quiet drain/recovery
 //                    windows: verifies exact drop accounting during bursts and 0 drops in recovery.
@@ -458,7 +459,8 @@ public:
     std::uint64_t loss_records = 0;
     std::uint64_t journal_appends = 0;
 
-    clio::status consume(const clio::wire::parsed_record& rec, clio::bytes_view raw) noexcept override
+    clio::status consume(const clio::wire::parsed_record& rec,
+                         clio::bytes_view raw) noexcept override
     {
         switch (rec.h.k)
         {
@@ -473,17 +475,10 @@ public:
                     }
                 }
                 break;
-            case clio::wire::kind::metric:
-                ++metric_records;
-                break;
-            case clio::wire::kind::profile:
-                ++profile_records;
-                break;
-            case clio::wire::kind::loss:
-                ++loss_records;
-                break;
-            default:
-                break;
+            case clio::wire::kind::metric: ++metric_records; break;
+            case clio::wire::kind::profile: ++profile_records; break;
+            case clio::wire::kind::loss: ++loss_records; break;
+            default: break;
         }
         return clio::status::ok;
     }
@@ -551,8 +546,8 @@ int run_overload(std::uint64_t ops, double seconds, unsigned producers, std::uin
             {
                 rng64 rng(g_seed ^ (std::uint64_t{p + 1U} * 0x9E3779B97F4A7C15ULL));
                 auto& st = g_prod[p];
-                for (std::uint64_t c = 1;
-                     c <= quota && !g_stop.load(std::memory_order_relaxed); ++c)
+                for (std::uint64_t c = 1; c <= quota && !g_stop.load(std::memory_order_relaxed);
+                     ++c)
                 {
                     st.attempted.fetch_add(1, std::memory_order_relaxed);
                     emit_sample_record(p, c, rng);
@@ -599,8 +594,8 @@ int run_overload(std::uint64_t ops, double seconds, unsigned producers, std::uin
         fail("self-test corruption not detected");
     }
 
-    const double elapsed =
-        std::max(1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    const double elapsed = std::max(
+        1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     const auto rs = ring.stats();
     std::printf("soak: workload=overload seed=%" PRIu64 " producers=%u ring=%u elapsed=%.2fs\n",
                 g_seed, producers, ring_bytes, elapsed);
@@ -678,15 +673,16 @@ int run_loss_free(std::uint64_t ops, double seconds, unsigned producers, std::ui
     for (unsigned p = 0; p < producers; ++p)
     {
         const std::uint64_t quota = ops / producers + (p < ops % producers ? 1 : 0);
-        prod_latencies[p].reserve(static_cast<std::size_t>(std::min<std::uint64_t>(quota, k_max_samples)));
+        prod_latencies[p].reserve(
+            static_cast<std::size_t>(std::min<std::uint64_t>(quota, k_max_samples)));
         threads.emplace_back(
             [&, p, quota]
             {
                 rng64 rng(g_seed ^ (std::uint64_t{p + 1U} * 0x9E3779B97F4A7C15ULL));
                 auto& st = g_prod[p];
                 auto& lats = prod_latencies[p];
-                for (std::uint64_t c = 1;
-                     c <= quota && !g_stop.load(std::memory_order_relaxed); ++c)
+                for (std::uint64_t c = 1; c <= quota && !g_stop.load(std::memory_order_relaxed);
+                     ++c)
                 {
                     st.attempted.fetch_add(1, std::memory_order_relaxed);
                     const auto ts0 = std::chrono::steady_clock::now();
@@ -726,8 +722,7 @@ int run_loss_free(std::uint64_t ops, double seconds, unsigned producers, std::ui
     }
     std::sort(all_lat.begin(), all_lat.end());
     const std::uint64_t p50 = all_lat.empty() ? 0 : all_lat[all_lat.size() / 2U];
-    const std::uint64_t p99 =
-        all_lat.empty() ? 0 : all_lat[(all_lat.size() * 99U) / 100U];
+    const std::uint64_t p99 = all_lat.empty() ? 0 : all_lat[(all_lat.size() * 99U) / 100U];
     const std::uint64_t pmax = all_lat.empty() ? 0 : all_lat.back();
 
     std::uint64_t attempted = 0, delivered = 0;
@@ -749,8 +744,8 @@ int run_loss_free(std::uint64_t ops, double seconds, unsigned producers, std::ui
         fail("ring reported corruption");
     }
 
-    const double elapsed =
-        std::max(1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    const double elapsed = std::max(
+        1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     std::printf("soak: workload=loss-free seed=%" PRIu64 " producers=%u ring=%u elapsed=%.2fs\n",
                 g_seed, producers, ring_bytes, elapsed);
     std::printf("soak: attempted=%" PRIu64 " accepted=%" PRIu64 " dropped=%" PRIu64
@@ -931,12 +926,13 @@ int run_bursty(std::uint64_t ops, double seconds, unsigned producers, std::uint3
         fail("ring reported corruption");
     }
 
-    const double elapsed =
-        std::max(1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-    std::printf("soak: workload=bursty seed=%" PRIu64 " producers=%u ring=%u cycles=%u elapsed=%.2fs\n",
+    const double elapsed = std::max(
+        1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    std::printf("soak: workload=bursty seed=%" PRIu64
+                " producers=%u ring=%u cycles=%u elapsed=%.2fs\n",
                 g_seed, producers, ring_bytes, cycles_run, elapsed);
-    std::printf("soak: burst accepted=%" PRIu64 " dropped=%" PRIu64
-                " | recovery accepted=%" PRIu64 " dropped=%" PRIu64 "\n",
+    std::printf("soak: burst accepted=%" PRIu64 " dropped=%" PRIu64 " | recovery accepted=%" PRIu64
+                " dropped=%" PRIu64 "\n",
                 burst_acc.emitted, burst_acc.dropped, recovery_acc.emitted, recovery_acc.dropped);
     const std::uint64_t f = g_failures.load();
     std::printf("soak: %s (%" PRIu64 " integrity failures)\n", f ? "FAIL" : "PASS", f);
@@ -1010,8 +1006,7 @@ int run_mixed_priority(std::uint64_t ops, double seconds, unsigned producers,
     {
         const bool is_high = (p < high_producers);
         const std::uint64_t quota =
-            is_high ? std::max<std::uint64_t>(200, ops / 50U)
-                    : (ops / std::max(1U, low_producers));
+            is_high ? std::max<std::uint64_t>(200, ops / 50U) : (ops / std::max(1U, low_producers));
         threads.emplace_back(
             [&, p, is_high, quota]
             {
@@ -1024,8 +1019,8 @@ int run_mixed_priority(std::uint64_t ops, double seconds, unsigned producers,
                 const clio::detail::site crit_site{2002, 1, CLIO_LEVEL_CRITICAL,
                                                    clio::wire::kind::log};
 
-                for (std::uint64_t c = 1;
-                     c <= quota && !g_stop.load(std::memory_order_relaxed); ++c)
+                for (std::uint64_t c = 1; c <= quota && !g_stop.load(std::memory_order_relaxed);
+                     ++c)
                 {
                     st.attempted.fetch_add(1, std::memory_order_relaxed);
                     if (is_high)
@@ -1085,8 +1080,10 @@ int run_mixed_priority(std::uint64_t ops, double seconds, unsigned producers,
     const std::uint64_t ha = high_attempted.load();
     const std::uint64_t la = low_attempted.load();
     const std::uint64_t high_dropped = ha - high_delivered;
-    const double high_surv = ha ? (100.0 * static_cast<double>(high_delivered) / static_cast<double>(ha)) : 100.0;
-    const double low_surv = la ? (100.0 * static_cast<double>(low_delivered) / static_cast<double>(la)) : 100.0;
+    const double high_surv =
+        ha ? (100.0 * static_cast<double>(high_delivered) / static_cast<double>(ha)) : 100.0;
+    const double low_surv =
+        la ? (100.0 * static_cast<double>(low_delivered) / static_cast<double>(la)) : 100.0;
 
     if (acc.emitted + acc.dropped != attempted)
     {
@@ -1109,16 +1106,16 @@ int run_mixed_priority(std::uint64_t ops, double seconds, unsigned producers,
         fail("ring reported corruption");
     }
 
-    const double elapsed =
-        std::max(1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    const double elapsed = std::max(
+        1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     std::printf("soak: workload=mixed-priority seed=%" PRIu64
                 " producers=%u ring=%u reserve=%u elapsed=%.2fs\n",
                 g_seed, producers, ring_bytes, prio_reserve, elapsed);
-    std::printf("soak: high_prio attempted=%" PRIu64 " delivered=%" PRIu64
-                " dropped=%" PRIu64 " (%.2f%% survival)\n",
+    std::printf("soak: high_prio attempted=%" PRIu64 " delivered=%" PRIu64 " dropped=%" PRIu64
+                " (%.2f%% survival)\n",
                 ha, high_delivered, acc.priority_dropped, high_surv);
-    std::printf("soak: low_prio  attempted=%" PRIu64 " delivered=%" PRIu64
-                " dropped=%" PRIu64 " (%.2f%% survival)\n",
+    std::printf("soak: low_prio  attempted=%" PRIu64 " delivered=%" PRIu64 " dropped=%" PRIu64
+                " (%.2f%% survival)\n",
                 la, low_delivered, la - low_delivered, low_surv);
     const std::uint64_t f = g_failures.load();
     std::printf("soak: %s (%" PRIu64 " integrity failures)\n", f ? "FAIL" : "PASS", f);
@@ -1226,8 +1223,8 @@ int run_stalled_consumer(std::uint64_t ops, double seconds, unsigned producers,
                 rng64 rng(g_seed ^ (std::uint64_t{p + 1U} * 0x9E3779B97F4A7C15ULL));
                 auto& st = g_prod[p];
                 std::uint64_t local_max = 0;
-                for (std::uint64_t c = 1;
-                     c <= quota && !g_stop.load(std::memory_order_relaxed); ++c)
+                for (std::uint64_t c = 1; c <= quota && !g_stop.load(std::memory_order_relaxed);
+                     ++c)
                 {
                     st.attempted.fetch_add(1, std::memory_order_relaxed);
                     const auto ts0 = std::chrono::steady_clock::now();
@@ -1320,8 +1317,8 @@ int run_stalled_consumer(std::uint64_t ops, double seconds, unsigned producers,
         fail("ring reported corruption");
     }
 
-    const double elapsed =
-        std::max(1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    const double elapsed = std::max(
+        1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     std::printf("soak: workload=stalled-consumer seed=%" PRIu64
                 " producers=%u ring=%u stalls=%" PRIu64 " elapsed=%.2fs\n",
                 g_seed, producers, ring_bytes, stalls.load(), elapsed);
@@ -1581,8 +1578,8 @@ int run_multi_subsystem(std::uint64_t ops, double seconds, unsigned producers,
                 const clio::detail::site info_site{3001, 1, CLIO_LEVEL_INFO, clio::wire::kind::log};
                 const clio::detail::site err_site{3002, 1, CLIO_LEVEL_ERROR, clio::wire::kind::log};
                 m_inflight.set(static_cast<std::int64_t>(p + 1U));
-                for (std::uint64_t c = 1;
-                     c <= quota && !g_stop.load(std::memory_order_relaxed); ++c)
+                for (std::uint64_t c = 1; c <= quota && !g_stop.load(std::memory_order_relaxed);
+                     ++c)
                 {
                     st.attempted.fetch_add(1, std::memory_order_relaxed);
                     const bool high = ((c & 63U) == 0U);
@@ -1754,8 +1751,8 @@ int run_multi_subsystem(std::uint64_t ops, double seconds, unsigned producers,
         fail("stream_sink decoded 0 frames");
     }
 
-    const double elapsed =
-        std::max(1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    const double elapsed = std::max(
+        1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     std::printf("soak: workload=multi-subsystem seed=%" PRIu64
                 " producers=%u ring=%u elapsed=%.2fs\n",
                 g_seed, producers, ring_bytes, elapsed);
@@ -1829,12 +1826,9 @@ int main(int argc, char** argv)
     (void)workload_name(workload);
     switch (workload)
     {
-        case workload_kind::overload:
-            return run_overload(ops, seconds, producers, ring_bytes);
-        case workload_kind::loss_free:
-            return run_loss_free(ops, seconds, producers, ring_bytes);
-        case workload_kind::bursty:
-            return run_bursty(ops, seconds, producers, ring_bytes);
+        case workload_kind::overload: return run_overload(ops, seconds, producers, ring_bytes);
+        case workload_kind::loss_free: return run_loss_free(ops, seconds, producers, ring_bytes);
+        case workload_kind::bursty: return run_bursty(ops, seconds, producers, ring_bytes);
         case workload_kind::mixed_priority:
             return run_mixed_priority(ops, seconds, producers, ring_bytes);
         case workload_kind::stalled_consumer:

@@ -873,4 +873,3 @@ TEST(journal, power_loss_and_torn_writes_across_wrap_boundary)
         }
     }
 }
-

@@ -17,6 +17,7 @@
 #include "clio/trace/tracer.hpp"
 
 #include <FreeRTOS.h>
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -260,7 +261,8 @@ void consumer_task_entry(void* /*param*/)
 
     auto drain_one = [&](std::uint32_t& log_cnt, std::uint32_t& trace_cnt, std::uint32_t& isr_cnt,
                          std::uint32_t& high_cnt, std::uint32_t& parse_err,
-                         std::uint32_t& order_err) -> bool {
+                         std::uint32_t& order_err) -> bool
+    {
         auto v = g_ring.peek();
         if (v.data == nullptr)
         {
@@ -333,10 +335,9 @@ void consumer_task_entry(void* /*param*/)
     static std::array<clio::flight_recorder::record_ref, 512> fr_refs{};
     clio::flight_recorder::scan_summary fr_summary{};
     const bool fr_scanned =
-        fr_parsed &&
-        (clio::flight_recorder::scan_records({g_fr_region.data(), g_fr_region.size()}, fr_info,
-                                             fr_refs.data(), fr_refs.size(),
-                                             fr_summary) == clio::status::ok);
+        fr_parsed && (clio::flight_recorder::scan_records({g_fr_region.data(), g_fr_region.size()},
+                                                          fr_info, fr_refs.data(), fr_refs.size(),
+                                                          fr_summary) == clio::status::ok);
 
     // Phase 2: Stalled consumer (priority reserve survival + exact loss accounting).
     // Disable trace during Phase 2 so only Phase 2 log records enter the ring.
@@ -394,7 +395,8 @@ void consumer_task_entry(void* /*param*/)
     console_u32("p2_delivered_log=", p2_delivered_log);
 
     bool ok = true;
-    auto check = [&](bool cond, const char* msg) {
+    auto check = [&](bool cond, const char* msg)
+    {
         if (!cond)
         {
             console_puts("FAIL: ");
@@ -416,7 +418,8 @@ void consumer_task_entry(void* /*param*/)
     check(p2_parse_errors == 0U, "p2_parse_errors == 0");
     check(p2_order_errors == 0U, "p2_order_errors == 0");
     check(p2_low_drp > 0U, "p2 stalled consumer forced low-prio drops");
-    check(p2_high_emi == p2_high_att && p2_high_drp == 0U, "p2 high-prio priority_reserve survival");
+    check(p2_high_emi == p2_high_att && p2_high_drp == 0U,
+          "p2 high-prio priority_reserve survival");
     check(p2_delivered_high == p2_high_emi, "p2 high-prio delivered == emitted");
     check(p2_tot_att == p2_tot_emi + p2_tot_drp, "p2 attempted == emitted + dropped");
     check(p2_delivered_log == p2_tot_emi, "p2 delivered == emitted");
@@ -526,20 +529,23 @@ int main()
         return 4;
     }
 
-    xTaskCreateStatic(low_task_entry, "low0", static_cast<std::uint32_t>(sizeof(g_low0_stack) / sizeof(StackType_t)),
+    xTaskCreateStatic(low_task_entry, "low0",
+                      static_cast<std::uint32_t>(sizeof(g_low0_stack) / sizeof(StackType_t)),
                       reinterpret_cast<void*>(static_cast<std::uintptr_t>(k_prod_low0)), 1,
                       g_low0_stack, &g_low0_tcb);
-    xTaskCreateStatic(low_task_entry, "low1", static_cast<std::uint32_t>(sizeof(g_low1_stack) / sizeof(StackType_t)),
+    xTaskCreateStatic(low_task_entry, "low1",
+                      static_cast<std::uint32_t>(sizeof(g_low1_stack) / sizeof(StackType_t)),
                       reinterpret_cast<void*>(static_cast<std::uintptr_t>(k_prod_low1)), 1,
                       g_low1_stack, &g_low1_tcb);
-    xTaskCreateStatic(high_task_entry, "high", static_cast<std::uint32_t>(sizeof(g_high_stack) / sizeof(StackType_t)),
+    xTaskCreateStatic(high_task_entry, "high",
+                      static_cast<std::uint32_t>(sizeof(g_high_stack) / sizeof(StackType_t)),
                       nullptr, 3, g_high_stack, &g_high_tcb);
-    xTaskCreateStatic(consumer_task_entry, "cons", static_cast<std::uint32_t>(sizeof(g_consumer_stack) / sizeof(StackType_t)),
+    xTaskCreateStatic(consumer_task_entry, "cons",
+                      static_cast<std::uint32_t>(sizeof(g_consumer_stack) / sizeof(StackType_t)),
                       nullptr, 2, g_consumer_stack, &g_consumer_tcb);
 
-    g_periodic_timer =
-        xTimerCreateStatic("tmr", pdMS_TO_TICKS(2), pdTRUE, nullptr, periodic_timer_cb,
-                           &g_periodic_timer_buf);
+    g_periodic_timer = xTimerCreateStatic("tmr", pdMS_TO_TICKS(2), pdTRUE, nullptr,
+                                          periodic_timer_cb, &g_periodic_timer_buf);
     xTimerStart(g_periodic_timer, 0);
 
     vTaskStartScheduler();

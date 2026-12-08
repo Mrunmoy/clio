@@ -202,7 +202,8 @@ void high_thread_entry(void* /*p1*/, void* /*p2*/, void* /*p3*/)
     g_p2_high_done.store(true, std::memory_order_release);
 }
 
-// Zephyr k_timer expiry callback executes in real hardware timer ISR context (k_is_in_isr() == true).
+// Zephyr k_timer expiry callback executes in real hardware timer ISR context (k_is_in_isr() ==
+// true).
 void periodic_timer_expiry(struct k_timer* /*timer*/)
 {
     if (!g_p1_timer_active.load(std::memory_order_acquire))
@@ -303,7 +304,8 @@ int main()
 
     auto drain_one = [&](std::uint32_t& log_cnt, std::uint32_t& trace_cnt, std::uint32_t& isr_cnt,
                          std::uint32_t& high_cnt, std::uint32_t& parse_err,
-                         std::uint32_t& order_err) -> bool {
+                         std::uint32_t& order_err) -> bool
+    {
         auto v = g_ring.peek();
         if (v.data == nullptr)
         {
@@ -374,10 +376,9 @@ int main()
     static std::array<clio::flight_recorder::record_ref, 256> fr_refs{};
     clio::flight_recorder::scan_summary fr_summary{};
     const bool fr_scanned =
-        fr_parsed &&
-        (clio::flight_recorder::scan_records({g_fr_region.data(), g_fr_region.size()}, fr_info,
-                                             fr_refs.data(), fr_refs.size(),
-                                             fr_summary) == clio::status::ok);
+        fr_parsed && (clio::flight_recorder::scan_records({g_fr_region.data(), g_fr_region.size()},
+                                                          fr_info, fr_refs.data(), fr_refs.size(),
+                                                          fr_summary) == clio::status::ok);
 
     // Phase 2: Stalled consumer (priority reserve survival + exact loss accounting).
     clio::trace::set_enabled(false);
@@ -432,7 +433,8 @@ int main()
     printk("p2_delivered_log=%u\n", p2_delivered_log);
 
     bool ok = true;
-    auto check = [&](bool cond, const char* msg) {
+    auto check = [&](bool cond, const char* msg)
+    {
         if (!cond)
         {
             printk("FAIL: %s\n", msg);

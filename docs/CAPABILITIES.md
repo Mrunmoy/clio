@@ -1,6 +1,6 @@
 # Capability matrix
 
-What works, where, and how it was verified (2026-12-07). "Emulated" means QEMU; no physical
+What works, where, and how it was verified (2026-12-08). "Emulated" means QEMU; no physical
 hardware has been tested. "Builds" means the library compiles for that target with the
 release flags but was not run there.
 
@@ -8,24 +8,25 @@ Legend: ✅ verified by running tests · 🟡 builds only · ⬜ not applicable 
 
 | Capability | Host x86-64 (GCC, Clang) | Linux AArch64 | Cortex-M3/M4/M7 | Cortex-M0+ | Cortex-A9 | Evidence |
 |---|---|---|---|---|---|---|
-| Structured / deferred binary logging | ✅ | ✅ (qemu-aarch64) | ✅ emulated | ✅ emulated (M0, microbit) | 🟡 | unit tests; QEMU acceptance demo (M4); tests/qemu/armv6m |
-| Compile-time elimination | ✅ | ⬜ | ✅ (object code compared) | 🟡 | 🟡 | tests/elimination; release-silent firmware |
-| Runtime filtering | ✅ | ✅ | ✅ emulated | 🟡 | 🟡 | unit tests; acceptance demo |
-| MPSC ring, loss accounting | ✅ (ASan, TSan, soak 100M) | ✅ | ✅ emulated | ✅ emulated, single core (interrupt-masking atomics) | 🟡 | ring tests, soak, `clio analyse` reconciles |
-| Sinks: stream, memory, text, callback | ✅ | ✅ | ✅ emulated (UART) | 🟡 | 🟡 | sink tests; acceptance demo |
+| Structured / deferred binary logging | ✅ | ✅ (qemu-aarch64) | ✅ emulated | ✅ emulated (M0, microbit) | 🟡 | unit tests; QEMU acceptance demo (M4); `tests/qemu/armv6m` |
+| Compile-time elimination | ✅ | ⬜ | ✅ (object code compared) | 🟡 | 🟡 | `tests/elimination`; `release-silent` firmware |
+| Runtime filtering (incl. sampling) | ✅ | ✅ | ✅ emulated | 🟡 | 🟡 | unit tests; acceptance demo |
+| MPSC ring, ABA-hardened, loss accounting | ✅ (ASan, TSan, 8h soak on `3fd0138b1bb0`, realistic workloads) | ✅ | ✅ emulated (bare-metal + FreeRTOS/Zephyr) | ✅ emulated, single core (interrupt-masking atomics) | 🟡 | ring ABA/recovery tests, 6 soak workloads, `clio analyse` reconciles |
+| Sinks: stream, memory, text, callback | ✅ | ✅ | ✅ emulated (UART) | 🟡 | 🟡 | sink tests; acceptance demo; multi-subsystem soak |
 | Syslog RFC 5424 + 5425/5426/6587 framing | ✅ (+ rsyslogd interop) | ✅ | 🟡 | 🟡 | 🟡 | parser, property and interop tests; fuzzed |
 | stdio / iostream / POSIX syslog bridges | ✅ | ✅ | ✅ emulated (newlib `_write`) | 🟡 | 🟡 | compat tests; acceptance demo |
-| Tracing (spans, instants, counters, async) | ✅ | ✅ | 🟡 | 🟡 (atomics provided, not run) | 🟡 | trace tests; Perfetto/CTF export tests |
-| Metrics | ✅ | ✅ | 🟡 | 🟡 (atomics provided, not run) | 🟡 | metrics tests; OTLP export validated |
-| Profiling | ✅ | ✅ | 🟡 | 🟡 | 🟡 | profile tests |
+| Tracing (spans, instants, counters, async) | ✅ | ✅ | ✅ emulated (FreeRTOS/Zephyr hooks) | 🟡 (atomics provided, not run) | 🟡 | trace tests; real RTOS runtime tests; Perfetto/CTF export |
+| Metrics | ✅ | ✅ | 🟡 | 🟡 (atomics provided, not run) | 🟡 | metrics tests; multi-subsystem soak; OTLP export validated |
+| Profiling | ✅ | ✅ | 🟡 | 🟡 | 🟡 | profile tests; multi-subsystem soak |
 | Distributed tracing (W3C Trace Context) | ✅ | ✅ | 🟡 | 🟡 | 🟡 | tests; fuzzed |
-| Flight recorder (survives reset) | ✅ | ✅ | 🟡 | 🟡 (CS-only build) | 🟡 | tests incl. concurrency; fuzzed recovery |
-| Crash capture | ✅ POSIX signals | ✅ | ✅ emulated, 9/9 faults | 🟡 entry stub only | ✅ emulated, 3/3 faults (vexpress-a9) | tests/qemu/crash; symbolicated by `clio crash` |
-| Persistent journal (power-loss safe) | ✅ (simulated flash/block) | ✅ | 🟡 | 🟡 | 🟡 | power-loss simulation tests; fuzzed mount |
-| Host tools: decode, crash, symbolicate, monitor | ✅ | ⬜ | ⬜ | ⬜ | ⬜ | 206 pytest tests |
-| Exports: Perfetto JSON, CTF, OTLP | ✅ | ⬜ | ⬜ | ⬜ | ⬜ | TraceProcessor, babeltrace2, opentelemetry-proto |
-| Install + `find_package(clio)` | ✅ | ✅ (package built) | ✅ (package built) | ⬜ | ⬜ | tools/package.sh consumer test |
+| Flight recorder (survives reset, race-free) | ✅ (ASan, TSan 0 suppressions) | ✅ | ✅ emulated (FreeRTOS/Zephyr) | 🟡 (CS-only build, 0 `__atomic_*`) | 🟡 | concurrency tests (TSan clean); real RTOS tests; fuzzed recovery |
+| Crash capture | ✅ POSIX signals | ✅ | ✅ emulated, 9/9 faults | 🟡 entry stub only | ✅ emulated, 3/3 faults (`vexpress-a9`) | `tests/qemu/crash`; symbolicated by `clio crash` |
+| Persistent journal (power-loss safe, 32-bit wrap) | ✅ (simulated flash/block) | ✅ | 🟡 | 🟡 | 🟡 | power-loss & 32-bit wraparound tests; multi-subsystem soak; fuzzed mount |
+| RTOS adapters & runtime qualification | ✅ ThreadX (Linux sim) | ⬜ | ✅ FreeRTOS (`mps2-an385`), Zephyr (`qemu_cortex_m3`) | 🟡 | 🟡 | `tests/rtos/runtime/run.sh` + `clio_rtos_tests` |
+| Host tools: decode, crash (text/JSON), flight, journal, monitor | ✅ | ⬜ | ⬜ | ⬜ | ⬜ | 217+ pytest tests |
+| Exports: Perfetto JSON, CTF, OTLP | ✅ | ⬜ | ⬜ | ⬜ | ⬜ | TraceProcessor, `babeltrace2`, `opentelemetry-proto` |
+| Install + `find_package(clio)` + zero-alloc check | ✅ | ✅ (package built) | ✅ (package built, 0 alloc symbols) | 🟡 | 🟡 | `tools/package.sh` consumer test; `clio_verify_no_alloc` |
 
-Sanitizers and analysis on the host: ASan + UBSan (all tests), TSan (all tests; one
-documented suppression), Clang build, libFuzzer on six decoders, Python fuzzers (atheris
-harnesses in fuzz/host).
+Sanitizers and analysis on the host: ASan + UBSan (all tests), TSan (all tests; **zero**
+suppressions in `tests/tsan.supp`), Clang build, libFuzzer on six decoders, Python fuzzers
+(atheris harnesses in `fuzz/host`).

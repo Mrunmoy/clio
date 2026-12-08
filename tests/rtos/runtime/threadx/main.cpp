@@ -14,13 +14,14 @@
 #include "clio/trace/hooks.hpp"
 #include "clio/trace/tracer.hpp"
 
+#include <unistd.h>
+
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <tx_api.h>
-#include <unistd.h>
 
 namespace
 {
@@ -240,7 +241,8 @@ void consumer_thread_entry(ULONG /*arg*/)
     std::uint32_t p1_high_dummy = 0U;
 
     auto drain_one = [&](std::uint32_t& log_cnt, std::uint32_t& trace_cnt, std::uint32_t& high_cnt,
-                         std::uint32_t& parse_err, std::uint32_t& order_err) -> bool {
+                         std::uint32_t& parse_err, std::uint32_t& order_err) -> bool
+    {
         auto v = g_ring.peek();
         if (v.data == nullptr)
         {
@@ -307,10 +309,9 @@ void consumer_thread_entry(ULONG /*arg*/)
     static std::array<clio::flight_recorder::record_ref, 512> fr_refs{};
     clio::flight_recorder::scan_summary fr_summary{};
     const bool fr_scanned =
-        fr_parsed &&
-        (clio::flight_recorder::scan_records({g_fr_region.data(), g_fr_region.size()}, fr_info,
-                                             fr_refs.data(), fr_refs.size(),
-                                             fr_summary) == clio::status::ok);
+        fr_parsed && (clio::flight_recorder::scan_records({g_fr_region.data(), g_fr_region.size()},
+                                                          fr_info, fr_refs.data(), fr_refs.size(),
+                                                          fr_summary) == clio::status::ok);
 
     // Phase 2: Stalled consumer (priority reserve survival + exact loss accounting).
     clio::trace::set_enabled(false);
@@ -364,7 +365,8 @@ void consumer_thread_entry(ULONG /*arg*/)
     std::printf("p2_delivered_log=%u\n", p2_delivered_log);
 
     bool ok = true;
-    auto check = [&](bool cond, const char* msg) {
+    auto check = [&](bool cond, const char* msg)
+    {
         if (!cond)
         {
             std::printf("FAIL: %s\n", msg);

@@ -87,8 +87,7 @@ extern "C" void reset_handler()
 }
 
 using vector = void (*)();
-__attribute__((section(".vectors"), used))
-const vector g_vectors[17] = {
+__attribute__((section(".vectors"), used)) const vector g_vectors[17] = {
     reinterpret_cast<vector>(__stack_top), // 0: Initial SP
     reset_handler,                         // 1: Reset
     fault_handler,                         // 2: NMI
@@ -115,8 +114,8 @@ void board_init() noexcept
 
     // Configure NVIC IRQ0 priority to 0xA0 (within configMAX_SYSCALL_INTERRUPT_PRIORITY)
     // and enable IRQ0 in NVIC ISER0. Also allow unprivileged/software STIR trigger.
-    reg8(0xE000E400U) = 0xA0U;       // NVIC IPR0 = 0xA0
-    reg(0xE000E100U) = (1U << 0U);   // NVIC ISER0 |= bit 0
+    reg8(0xE000E400U) = 0xA0U;     // NVIC IPR0 = 0xA0
+    reg(0xE000E100U) = (1U << 0U); // NVIC ISER0 |= bit 0
 }
 
 void board_trigger_irq0() noexcept

@@ -140,8 +140,11 @@ struct reservation
     reservation& operator=(const reservation&) = delete;
 
     reservation(reservation&& other) noexcept
-        : data(other.data), size(other.size), offset(other.offset), gen(other.gen),
-          owner(other.owner)
+        : data(other.data)
+        , size(other.size)
+        , offset(other.offset)
+        , gen(other.gen)
+        , owner(other.owner)
     {
         other.reset();
     }
@@ -170,7 +173,11 @@ private:
 
     reservation(const mpsc_ring* o, std::uint8_t* d, std::uint32_t s, std::uint32_t off,
                 std::uint32_t g) noexcept
-        : data(d), size(s), offset(off), gen(g), owner(o)
+        : data(d)
+        , size(s)
+        , offset(off)
+        , gen(g)
+        , owner(o)
     {
     }
 
@@ -233,8 +240,7 @@ public:
         return status::ok;
     }
 
-    [[nodiscard]] status init(void* memory, std::uint32_t capacity,
-                              const ring_config& cfg) noexcept
+    [[nodiscard]] status init(void* memory, std::uint32_t capacity, const ring_config& cfg) noexcept
     {
         return init(memory, capacity, cfg.priority_reserve, cfg.cs);
     }
@@ -301,8 +307,8 @@ public:
         }
         if (pad != 0)
         {
-            store_meta(pos & m_mask, detail::k_committed | detail::k_pad |
-                                         ((pad - 4U) << detail::k_len_shift));
+            store_meta(pos & m_mask,
+                       detail::k_committed | detail::k_pad | ((pad - 4U) << detail::k_len_shift));
         }
         const std::uint32_t slot_pos = pos + pad;
         const std::uint32_t off = slot_pos & m_mask;

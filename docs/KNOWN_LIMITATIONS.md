@@ -1,49 +1,59 @@
 # Known limitations
 
-Status as of 2026-12-07 (version 0.1.0, unreleased). Each item says what is affected and what
+Status as of 2026-12-08 (version 0.1.0, unreleased). Each item says what is affected and what
 to do about it. The engineering journal (ENGINEERING_JOURNAL.md) has the history.
 
 ## Validation scope
 
 - **No physical hardware has been tested.** All target results come from QEMU system
-  emulation (mps2-an385/an386/an500 for Cortex-M3/M4/M7) and qemu-aarch64 user mode.
-  Emulation does not model caches, bus faults on real memory maps, timing, flash behaviour or
-  multi-core coherence. Treat target support as "emulation-validated".
-- **Cortex-A9 crash capture** is verified end to end on QEMU vexpress-a9 (emulated) for
+  emulation (`mps2-an385`/`an386`/`an500` for Cortex-M3/M4/M7, `microbit` for Cortex-M0,
+  `lm3s6965evb` for Zephyr `qemu_cortex_m3`, `vexpress-a9` for Cortex-A9), ThreadX Linux
+  simulator, and `qemu-aarch64` user mode. Emulation does not model caches, bus faults on real
+  memory maps, timing, flash behaviour or multi-core coherence. Treat target support as
+  "emulation-validated".
+- **Cortex-A9 crash capture** is verified end to end on QEMU `vexpress-a9` (emulated) for
   undefined instruction, data abort and prefetch abort. The data abort is an alignment fault,
-  because QEMU's vexpress-a9 does not abort accesses to unmapped addresses; external aborts
-  are untested.
-- **ARMv7-A systems that run with alignment checking (SCTLR.A = 1)**: the capture path
-  (Clio code built for ARMv7-A and the newlib routines it calls) may itself make unaligned
-  accesses and fault again. Clear SCTLR.A in the data abort vector before entering
-  `clio_crash_armv7a_data_abort`, as tests/qemu/crash/armv7a/startup.S does.
+  because QEMU's `vexpress-a9` does not abort accesses to unmapped addresses; external aborts
+  are untested. Bare-metal ARMv7-A builds pass `-mno-unaligned-access` so capture code remains
+  safe with MMU off (`SCTLR.M = 0`) or strict alignment (`SCTLR.A = 1`); `startup.S` also clears
+  `SCTLR.A` before calling into newlib.
 - **Cortex-M0/M0+ (ARMv6-M)**: logging through the ring is verified on an emulated Cortex-M0
-  (QEMU microbit, `tests/qemu/armv6m/run.sh`) with an interrupt producer preempting the main
+  (QEMU `microbit`, `tests/qemu/armv6m/run.sh`) with an interrupt producer preempting the main
   producer. Tracing, metrics and crash capture have not been run on ARMv6-M.
-- **Endurance**: the integrity soak has run for 1 hour (10.9 billion operations, 4 producers)
-  plus 100M-operation and ASan runs, with no failure. No 8-hour run has been done; the
-  scheduled workflow runs daily campaigns (GitHub caps a job at 6 hours).
+- **Endurance**: an 8-hour commit-pinned overload soak completed on `3fd0138b1bb0`
+  (286,610,726,055 operations, 287 epochs, 53,516,577,460 delivered, 233,094,148,595 dropped
+  [81.33% intentional overload], 0 integrity failures). Current `tools/soak` runs a single
+  persistent logger without reconstruction (via `take_stats()` / `CLIO_STATS_64BIT`), consumes
+  `--seed` deterministically, and qualifies `overload`, `loss-free`, `bursty`, `mixed-priority`,
+  `stalled-consumer`, and `multi-subsystem` workloads.
 
 ## Functional limitations
 
-- **ARMv6-M atomics are single-core only.** ARMv6-M has no LDREX/STREX, so std::atomic
+- **ARMv6-M atomics are single-core only.** ARMv6-M has no LDREX/STREX, so `std::atomic`
   read-modify-write operations become `__atomic_*` library calls. `-DCLIO_ARMV6M_ATOMICS=ON`
-  (set by the arm-cortex-m0plus toolchain file) builds `clio::armv6m_atomics`, which implements
+  (set by the `arm-cortex-m0plus` toolchain file) builds `clio::armv6m_atomics`, which implements
   them by masking interrupts. That is correct on one core only. A multi-core ARMv6-M part must
   supply its own `__atomic_*` functions using a hardware spinlock. Interrupt masking also adds
   a few cycles of interrupt latency per atomic operation.
-- **Flight recorder `overwrite_oldest` under contention.** When producers lap the region, one
-  producer can overwrite bytes of a record another producer is still writing. The design keeps
-  integrity (the victim's header is invalidated first and its CRC can no longer match, so
-  decoders drop it), but concurrent plain byte writes are a data race in the C++ memory model.
-  ThreadSanitizer reports it; `tests/tsan.supp` suppresses exactly these functions. Use
-  `drop_newest` if you need race-free behaviour under heavy contention.
+- **Flight recorder `overwrite_oldest` wrap barrier.** Under concurrent multi-producer
+  `overwrite_oldest`, wrapping back to offset `0` requires `in_flight == 0` so no producer ever
+  writes concurrently to bytes owned by another in-flight producer (zero C++ data races;
+  `tests/tsan.supp` has zero flight-recorder suppressions). If a slower producer holds an open
+  reservation when the region reaches capacity, a wrapping reservation returns `status::busy`
+  and is counted in `dropped` until the in-flight reservation commits or aborts.
+- **MPSC ring lock-free `k_empty` stall window.** When `mpsc_ring` is configured with a
+  `critical_section`, `reserve()` brackets `cas_reserve` + header publication so preemption
+  cannot occur in the `k_empty` window. In lock-free multi-core mode (`cs == nullptr`), a thread
+  asynchronously terminated in the 2-instruction window between `cas_reserve` and writing
+  `k_reserved` leaves `k_empty` and requires `recover_all()` after global quiescence; any
+  producer stalled *after* `reserve()` returns is individually recoverable via `recover_stalled()`.
 - **Profiler seqlock under TSan.** The profiler uses `std::atomic_thread_fence`, which TSan
   does not model, so TSan cannot verify that path (GCC needs `-Wno-tsan`).
-- **Journal sequence wrap.** Record sequence numbers are 32-bit. Behaviour after 2^32 records
-  in one journal has not been specified or tested.
-- **Logger counters** (`emitted`, `dropped`, `truncated`) and record sequence numbers are 32-bit.
-  Counters saturate; sequence numbers wrap, and the host reconciles gaps modulo 2^32.
+- **Logger counters** (`emitted`, `dropped`, `truncated`, `priority_dropped`) default to 32-bit
+  for constrained targets (configurable to 64-bit via `-DCLIO_STATS_64BIT=ON`). For long-running
+  32-bit deployments, call `logger::take_stats()` periodically to atomically snapshot and reset
+  counters into external 64-bit accumulators without saturating or reconstructing the logger.
+  Record sequence numbers are 32-bit and wrap modulo 2^32 (reconciled by host tools).
 - **On-device dictionary lookup** (`clio::sinks` dictionary, used for on-target text output)
   works only when the dictionary is placed in flash with `cmake/clio_dict_alloc.ld`. The
   default INFO placement costs no target memory but is invisible to the device.

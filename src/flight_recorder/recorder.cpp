@@ -316,9 +316,10 @@ status recorder::reserve_position(std::uint32_t total, std::uint32_t& rec_off) n
         else
         {
             // Wrap to offset 0 only when no reservation from the current lap is still in flight.
-            // Observing inflight == 0 in the c_head CAS establishes a release-acquire happens-before
-            // edge from every prior producer's completion (fetch_add on c_head) to this and all
-            // subsequent laps, so no bytes in the data area are ever overwritten concurrently.
+            // Observing inflight == 0 in the c_head CAS establishes a release-acquire
+            // happens-before edge from every prior producer's completion (fetch_add on c_head) to
+            // this and all subsequent laps, so no bytes in the data area are ever overwritten
+            // concurrently.
             if (inflight != 0)
             {
                 return status::busy;
