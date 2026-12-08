@@ -10,10 +10,19 @@
 #include <deque>
 #include <random>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 using namespace clio;
 using clio::buffer::mpsc_ring;
+using clio::buffer::reservation;
+using clio::buffer::ring_config;
+
+static_assert(!std::is_copy_constructible_v<reservation>, "reservation must be move-only");
+static_assert(!std::is_copy_assignable_v<reservation>, "reservation must be move-only");
+static_assert(std::is_move_constructible_v<reservation>, "reservation must be movable");
+static_assert(std::is_move_assignable_v<reservation>, "reservation must be movable");
 
 namespace
 {
@@ -42,6 +51,8 @@ TEST(Ring, RejectsBadGeometry)
     EXPECT_EQ(r.init(nullptr, 128), status::invalid_argument);
     EXPECT_EQ(r.init(a.bytes, 32), status::invalid_argument);
     EXPECT_EQ(r.init(a.bytes, 128, 128), status::invalid_argument);
+    const critical_section bad_cs{nullptr, nullptr, nullptr};
+    EXPECT_EQ(r.init(a.bytes, 128, ring_config{0U, &bad_cs}), status::invalid_argument);
     EXPECT_EQ(r.init(a.bytes, 128), status::ok);
 }
 
@@ -58,6 +69,7 @@ TEST(Ring, UncommittedRecordInvisible)
     ASSERT_EQ(r.write("abc", 3), status::ok);
     EXPECT_EQ(r.peek().data, nullptr);
     ASSERT_EQ(r.commit(res), status::ok);
+    EXPECT_FALSE(res);
     auto v = r.peek();
     ASSERT_NE(v.data, nullptr);
     EXPECT_EQ(v.size, 10U);
@@ -77,7 +89,8 @@ TEST(Ring, AbortedRecordSkipped)
     ASSERT_EQ(r.init(a.bytes, 256), status::ok);
     auto res = r.reserve(20);
     ASSERT_EQ(r.write("x", 1), status::ok);
-    r.abort(res);
+    EXPECT_EQ(r.abort(res), status::ok);
+    EXPECT_FALSE(res);
     auto v = r.peek();
     ASSERT_NE(v.data, nullptr);
     EXPECT_EQ(v.size, 1U);
@@ -97,6 +110,7 @@ TEST(Ring, AbandonedProducerRecoveredAndLateCommitRejected)
     ASSERT_NE(v.data, nullptr);
     EXPECT_EQ(v.size, 4U);
     EXPECT_EQ(r.commit(stalled), status::no_space);
+    EXPECT_FALSE(stalled);
     EXPECT_EQ(r.stats().abandoned, 1U);
     EXPECT_FALSE(r.recover_stalled());
 }
@@ -114,9 +128,9 @@ TEST(Ring, DropNewestWhenFullAndCountsIt)
             ++ok_count;
         }
     }
-    EXPECT_EQ(ok_count, 6); // 6 * 20 bytes = 120 <= 128
-    EXPECT_EQ(r.stats().dropped_no_space, 14U);
-    EXPECT_EQ(r.stats().committed, 6U);
+    EXPECT_EQ(ok_count, 5); // 5 * 24 bytes = 120 <= 128
+    EXPECT_EQ(r.stats().dropped_no_space, 15U);
+    EXPECT_EQ(r.stats().committed, 5U);
 }
 
 TEST(Ring, PriorityReserveKeepsRoomForHighSeverity)
@@ -129,7 +143,7 @@ TEST(Ring, PriorityReserveKeepsRoomForHighSeverity)
     {
         ++low;
     }
-    EXPECT_EQ(low, 4);
+    EXPECT_EQ(low, 3); // 3 * 24 = 72 <= 88 (128 - 40)
     EXPECT_EQ(r.write("0123456789ABCDEF", 16, true), status::ok);
     EXPECT_EQ(r.write("0123456789ABCDEF", 16, true), status::ok);
     EXPECT_EQ(r.write("0123456789ABCDEF", 16, true), status::no_space);
@@ -141,7 +155,9 @@ TEST(Ring, TooLargeRejected)
     mpsc_ring r;
     ASSERT_EQ(r.init(a.bytes, 128), status::ok);
     EXPECT_FALSE(r.reserve(r.max_payload() + 1));
-    EXPECT_TRUE(r.reserve(r.max_payload()));
+    auto res = r.reserve(r.max_payload());
+    EXPECT_TRUE(res);
+    EXPECT_EQ(r.abort(res), status::ok);
     EXPECT_EQ(r.stats().dropped_too_large, 1U);
 }
 
@@ -149,7 +165,7 @@ TEST(Ring, MaxPayloadAlwaysFitsWhenEmpty)
 {
     // Property: whatever the head offset, an empty ring accepts a max-size record.
     arena a;
-    for (std::uint32_t skew = 1; skew <= 60; ++skew)
+    for (std::uint32_t skew = 1; skew <= 56; ++skew)
     {
         mpsc_ring r;
         ASSERT_EQ(r.init(a.bytes, 128), status::ok);
@@ -192,7 +208,7 @@ TEST(Ring, ModelCheckRandomOperations)
                 {
                     // A rejection is only allowed when the ring genuinely lacks room.
                     // pad < need, so used + 2 * need must exceed the capacity.
-                    const std::uint32_t need = (len + 7U) & ~3U;
+                    const std::uint32_t need = (len + 11U) & ~3U;
                     ASSERT_GT(r.used_bytes() + 2U * need, 512U);
                 }
             }
@@ -302,7 +318,7 @@ TEST(Ring, AbaLateCommitAndAbortRejectedAfterSlotReuse)
     arena a;
     mpsc_ring r;
     ASSERT_EQ(r.init(a.bytes, 128), status::ok);
-    // Reserve slot A at offset 0 (generation 0), stall it, recover and drain it.
+    // Reserve slot A at offset 0, stall it, recover and drain it.
     auto slot_a = r.reserve(16);
     ASSERT_TRUE(slot_a);
     ASSERT_EQ(slot_a.offset, 0U);
@@ -310,20 +326,19 @@ TEST(Ring, AbaLateCommitAndAbortRejectedAfterSlotReuse)
     EXPECT_EQ(r.peek().data, nullptr); // skips discarded slot A
     EXPECT_TRUE(r.empty());
 
-    // Advance head around the ring so the next reservation lands at offset 0 in generation 1.
+    // Advance head around the ring so the next reservation lands at offset 0 in a new generation.
     while (true)
     {
         auto probe = r.reserve(16);
         ASSERT_TRUE(probe);
         if (probe.offset == 0U)
         {
-            // This is slot B at offset 0, same size 16, new generation!
+            // This is slot B at offset 0, same size 16, new generation.
             ASSERT_NE(probe.gen, slot_a.gen);
             std::memcpy(probe.data, "BBBBBBBBBBBBBBBB", 16);
-            // Late commit and abort from stalled slot A must fail and must not touch slot B.
+            // Late commit from stalled slot A must fail and must not touch slot B.
             EXPECT_EQ(r.commit(slot_a), status::no_space);
-            r.abort(slot_a);
-            EXPECT_EQ(r.stats().aborted, 0U);
+            EXPECT_FALSE(slot_a);
             EXPECT_EQ(r.peek().data, nullptr); // slot B is still uncommitted
             // Now legitimately commit slot B.
             ASSERT_EQ(r.commit(probe), status::ok);
@@ -338,8 +353,248 @@ TEST(Ring, AbaLateCommitAndAbortRejectedAfterSlotReuse)
         ASSERT_NE(r.peek().data, nullptr);
         r.pop();
     }
+
+    // Repeat the same check for late abort().
+    auto slot_c = r.reserve(16);
+    ASSERT_TRUE(slot_c);
+    const std::uint32_t target_off = slot_c.offset;
+    EXPECT_TRUE(r.recover_stalled());
+    EXPECT_EQ(r.peek().data, nullptr);
+    while (true)
+    {
+        auto probe = r.reserve(16);
+        ASSERT_TRUE(probe);
+        if (probe.offset == target_off)
+        {
+            ASSERT_NE(probe.gen, slot_c.gen);
+            std::memcpy(probe.data, "CCCCCCCCCCCCCCCC", 16);
+            EXPECT_EQ(r.abort(slot_c), status::no_space);
+            EXPECT_FALSE(slot_c);
+            EXPECT_EQ(r.stats().aborted, 0U);
+            EXPECT_EQ(r.peek().data, nullptr);
+            ASSERT_EQ(r.commit(probe), status::ok);
+            auto v = r.peek();
+            ASSERT_NE(v.data, nullptr);
+            EXPECT_EQ(std::memcmp(v.data, "CCCCCCCCCCCCCCCC", 16), 0);
+            r.pop();
+            break;
+        }
+        ASSERT_EQ(r.commit(probe), status::ok);
+        ASSERT_NE(r.peek().data, nullptr);
+        r.pop();
+    }
     EXPECT_TRUE(r.empty());
     EXPECT_FALSE(r.corrupt());
+}
+
+// Regression test for P0 stale reservation ABA across 127+ and 256+ wraps on a 64-byte ring
+// with 12-byte records (previously wrapped the 5-bit generation after 32 wraps / 128 records).
+TEST(Ring, AbaRejectedAcross127And256WrapsOn64ByteRing)
+{
+    for (const std::uint32_t min_wraps : {127U, 256U})
+    {
+        arena a;
+        mpsc_ring r;
+        ASSERT_EQ(r.init(a.bytes, 64), status::ok);
+
+        // Retain an unconsumed stale handle at offset 0 by recovering it while stalled.
+        auto stale_commit = r.reserve(12);
+        ASSERT_TRUE(stale_commit);
+        ASSERT_EQ(stale_commit.offset, 0U);
+        ASSERT_TRUE(r.recover_stalled());
+        EXPECT_EQ(r.peek().data, nullptr);
+        ASSERT_TRUE(r.empty());
+
+        std::uint32_t wraps = 0;
+        std::uint32_t prev_off = 0;
+        for (std::uint32_t cycle = 0;; ++cycle)
+        {
+            auto cur = r.reserve(12);
+            ASSERT_TRUE(cur);
+            if (cur.offset < prev_off)
+            {
+                ++wraps;
+            }
+            prev_off = cur.offset;
+
+            if (wraps >= min_wraps && cur.offset == 0U)
+            {
+                ASSERT_NE(cur.gen, stale_commit.gen);
+                std::memcpy(cur.data, "FRESH_RECORD", 12);
+                // Stale handle must NOT publish `cur` prematurely!
+                EXPECT_EQ(r.commit(stale_commit), status::no_space);
+                EXPECT_FALSE(stale_commit);
+                EXPECT_EQ(r.peek().data, nullptr);
+                // `cur` still commits cleanly.
+                ASSERT_EQ(r.commit(cur), status::ok);
+                auto v = r.peek();
+                ASSERT_NE(v.data, nullptr);
+                ASSERT_EQ(v.size, 12U);
+                EXPECT_EQ(std::memcmp(v.data, "FRESH_RECORD", 12), 0);
+                r.pop();
+                break;
+            }
+            std::memset(cur.data, static_cast<int>(cycle & 0xFFU), 12);
+            ASSERT_EQ(r.commit(cur), status::ok);
+            auto v = r.peek();
+            ASSERT_NE(v.data, nullptr);
+            r.pop();
+        }
+        EXPECT_TRUE(r.empty());
+        EXPECT_FALSE(r.corrupt());
+    }
+}
+
+TEST(Ring, ReservationMoveOnlyAndConsumedOnCommitOrAbort)
+{
+    arena a;
+    mpsc_ring r;
+    ASSERT_EQ(r.init(a.bytes, 128), status::ok);
+
+    // Move construction clears the source reservation.
+    auto r1 = r.reserve(12);
+    ASSERT_TRUE(r1);
+    const std::uint8_t* ptr = r1.data;
+    const std::uint32_t gen = r1.gen;
+    reservation r2(std::move(r1));
+    EXPECT_FALSE(r1);
+    EXPECT_EQ(r1.data, nullptr);
+    EXPECT_EQ(r1.size, 0U);
+    EXPECT_EQ(r1.offset, 0U);
+    EXPECT_EQ(r1.gen, 0U);
+    EXPECT_EQ(r1.owner, nullptr);
+    EXPECT_TRUE(r2);
+    EXPECT_EQ(r2.data, ptr);
+    EXPECT_EQ(r2.gen, gen);
+    EXPECT_EQ(r2.owner, &r);
+
+    // Move assignment clears the source reservation.
+    reservation r3;
+    r3 = std::move(r2);
+    EXPECT_FALSE(r2);
+    EXPECT_TRUE(r3);
+    std::memcpy(r3.data, "0123456789AB", 12);
+
+    // Double commit and abort-after-commit are rejected cleanly.
+    EXPECT_EQ(r.commit(r3), status::ok);
+    EXPECT_FALSE(r3);
+    EXPECT_EQ(r.commit(r3), status::invalid_argument);
+    EXPECT_EQ(r.abort(r3), status::invalid_argument);
+    EXPECT_EQ(r.stats().committed, 1U);
+    EXPECT_EQ(r.stats().aborted, 0U);
+
+    // Commit-after-abort and double abort are rejected cleanly.
+    auto r4 = r.reserve(8);
+    ASSERT_TRUE(r4);
+    EXPECT_EQ(r.abort(r4), status::ok);
+    EXPECT_FALSE(r4);
+    EXPECT_EQ(r.abort(r4), status::invalid_argument);
+    EXPECT_EQ(r.commit(r4), status::invalid_argument);
+    EXPECT_EQ(r.stats().aborted, 1U);
+
+    // Default-constructed empty reservation rejected.
+    reservation empty_res;
+    EXPECT_EQ(r.commit(empty_res), status::invalid_argument);
+    EXPECT_EQ(r.abort(empty_res), status::invalid_argument);
+}
+
+TEST(Ring, CrossRingCommitAndAbortRejectedWithoutCorruptingEitherRing)
+{
+    arena a1;
+    arena a2;
+    mpsc_ring ring_a;
+    mpsc_ring ring_b;
+    ASSERT_EQ(ring_a.init(a1.bytes, 128), status::ok);
+    ASSERT_EQ(ring_b.init(a2.bytes, 128), status::ok);
+
+    auto r_from_a = ring_a.reserve(12);
+    auto r_from_b = ring_b.reserve(12);
+    ASSERT_TRUE(r_from_a);
+    ASSERT_TRUE(r_from_b);
+    std::memcpy(r_from_a.data, "RING_A_DATA!", 12);
+    std::memcpy(r_from_b.data, "RING_B_DATA!", 12);
+
+    // Cross-ring commit and abort must be rejected and leave both reservations intact.
+    EXPECT_EQ(ring_b.commit(r_from_a), status::invalid_argument);
+    EXPECT_EQ(ring_b.abort(r_from_a), status::invalid_argument);
+    EXPECT_TRUE(r_from_a);
+    EXPECT_EQ(ring_b.peek().data, nullptr);
+    EXPECT_EQ(ring_b.stats().committed, 0U);
+    EXPECT_EQ(ring_b.stats().aborted, 0U);
+
+    // Both rings can still legitimately commit their own reservations.
+    EXPECT_EQ(ring_a.commit(r_from_a), status::ok);
+    EXPECT_EQ(ring_b.commit(r_from_b), status::ok);
+    auto va = ring_a.peek();
+    auto vb = ring_b.peek();
+    ASSERT_NE(va.data, nullptr);
+    ASSERT_NE(vb.data, nullptr);
+    EXPECT_EQ(std::memcmp(va.data, "RING_A_DATA!", 12), 0);
+    EXPECT_EQ(std::memcmp(vb.data, "RING_B_DATA!", 12), 0);
+}
+
+TEST(Ring, CriticalSectionGuardsReserve)
+{
+    struct cs_tracker
+    {
+        std::uint32_t enters = 0;
+        std::uint32_t exits = 0;
+        std::uint32_t last_exit_state = 0;
+        bool inside = false;
+    } tracker;
+
+    auto enter_fn = [](void* ctx) noexcept -> std::uint32_t
+    {
+        auto* t = static_cast<cs_tracker*>(ctx);
+        EXPECT_FALSE(t->inside);
+        t->inside = true;
+        ++t->enters;
+        return 0xA500U + t->enters;
+    };
+    auto exit_fn = [](void* ctx, std::uint32_t state) noexcept
+    {
+        auto* t = static_cast<cs_tracker*>(ctx);
+        EXPECT_TRUE(t->inside);
+        t->inside = false;
+        t->last_exit_state = state;
+        ++t->exits;
+    };
+
+    const critical_section cs{enter_fn, exit_fn, &tracker};
+    arena a;
+    mpsc_ring r;
+    ASSERT_EQ(r.init(a.bytes, 64, ring_config{0U, &cs}), status::ok);
+
+    // Successful reserve enters and exits once, passing the saved state back.
+    auto r1 = r.reserve(20);
+    ASSERT_TRUE(r1);
+    EXPECT_EQ(tracker.enters, 1U);
+    EXPECT_EQ(tracker.exits, 1U);
+    EXPECT_EQ(tracker.last_exit_state, 0xA501U);
+    EXPECT_FALSE(tracker.inside);
+
+    // Fill the remaining capacity (28 + 28 = 56 <= 64).
+    auto r2 = r.reserve(20);
+    ASSERT_TRUE(r2);
+    EXPECT_EQ(tracker.enters, 2U);
+    EXPECT_EQ(tracker.exits, 2U);
+
+    // Failed reserve (no space) must still exit the critical section cleanly.
+    auto r3 = r.reserve(20);
+    EXPECT_FALSE(r3);
+    EXPECT_EQ(tracker.enters, 3U);
+    EXPECT_EQ(tracker.exits, 3U);
+    EXPECT_EQ(tracker.last_exit_state, 0xA503U);
+    EXPECT_FALSE(tracker.inside);
+    EXPECT_EQ(r.stats().dropped_no_space, 1U);
+
+    ASSERT_EQ(r.commit(r1), status::ok);
+    ASSERT_EQ(r.commit(r2), status::ok);
+    ASSERT_NE(r.peek().data, nullptr);
+    r.pop();
+    ASSERT_NE(r.peek().data, nullptr);
+    r.pop();
+    EXPECT_TRUE(r.empty());
 }
 
 TEST(Ring, UninitializedAndZeroLengthReserveDoNotCountTooLarge)
@@ -370,17 +625,18 @@ TEST(Ring, PopGuardsPadAndCorruptHeader)
     r.pop();
     EXPECT_TRUE(r.empty());
 
-    // Create a padding slot at the end of the ring: write 100 bytes (header 4 + 100 = 104,
-    // leaving 24 bytes at tail), consume it, then write 40 bytes (needs 44 > 24 -> pad at 104).
-    std::vector<std::uint8_t> d100(56, 0x11);
-    ASSERT_EQ(r.write(d100.data(), 56), status::ok); // 60 bytes: [0..60)
+    // Create a padding slot at the end of the ring: write 56 bytes (header 8 + 56 = 64),
+    // consume it, then write 32 bytes (header 8 + 32 = 40, reaching offset 104, leaving 24 bytes),
+    // consume it, then write 40 bytes (needs 48 > 24 -> 24-byte pad at 104, record at 0..48).
+    std::vector<std::uint8_t> d(56, 0x11);
+    ASSERT_EQ(r.write(d.data(), 56), status::ok); // 64 bytes: [0..64)
     (void)r.peek();
     r.pop();
-    ASSERT_EQ(r.write(d100.data(), 40), status::ok); // 44 bytes: [60..104)
+    ASSERT_EQ(r.write(d.data(), 32), status::ok); // 40 bytes: [64..104)
     (void)r.peek();
     r.pop();
     // Now m_consumer_tail = 104. Writing 40 bytes puts a k_pad slot at 104 and record at 0.
-    ASSERT_EQ(r.write(d100.data(), 40), status::ok);
+    ASSERT_EQ(r.write(d.data(), 40), status::ok);
     // Calling pop() before peek() hits the k_pad slot and must NOT pop it.
     const std::uint32_t used_before = r.used_bytes();
     r.pop();
@@ -396,8 +652,8 @@ TEST(Ring, PopGuardsPadAndCorruptHeader)
     ASSERT_EQ(r.write("hello", 5), status::ok);
     const std::uint32_t bad_hdr =
         clio::buffer::detail::k_committed | (1000U << clio::buffer::detail::k_len_shift);
-    // Record is at offset 44 (after 44-byte record at 0..44).
-    std::memcpy(a.bytes + 44, &bad_hdr, sizeof bad_hdr);
+    // Record is at offset 48 (after 48-byte record at 0..48).
+    std::memcpy(a.bytes + 48, &bad_hdr, sizeof bad_hdr);
     r.pop();
     EXPECT_TRUE(r.corrupt());
     EXPECT_EQ(r.peek().data, nullptr);
@@ -413,7 +669,7 @@ TEST(Ring, InitResetsCorruptAndStats)
     EXPECT_FALSE(r.reserve(r.max_payload() + 1));
     auto res = r.reserve(8);
     ASSERT_TRUE(res);
-    r.abort(res);
+    EXPECT_EQ(r.abort(res), status::ok);
     // Corrupt header at offset 0 to set m_corrupt.
     const std::uint32_t bad_hdr =
         clio::buffer::detail::k_committed | (500U << clio::buffer::detail::k_len_shift);
@@ -436,7 +692,7 @@ TEST(Ring, InitResetsCorruptAndStats)
     EXPECT_EQ(s.high_water, 0U);
 }
 
-TEST(Ring, RecoverAllHandlesEmptyStallWindowAndCorrupt)
+TEST(Ring, RecoverAllHandlesEmptyStallWindowAndCorruptAndRejectsStaleHandle)
 {
     arena a;
     mpsc_ring r;
@@ -456,11 +712,22 @@ TEST(Ring, RecoverAllHandlesEmptyStallWindowAndCorrupt)
     EXPECT_EQ(r.used_bytes(), 0U);
     EXPECT_EQ(r.stats().abandoned, 1U);
 
-    ASSERT_EQ(r.write("ok", 2), status::ok);
+    // A new reservation at offset 0 after recover_all() has a strictly newer generation;
+    // committing `stalled` must fail and not publish the new reservation.
+    auto fresh = r.reserve(16);
+    ASSERT_TRUE(fresh);
+    ASSERT_EQ(fresh.offset, 0U);
+    ASSERT_NE(fresh.gen, stalled.gen);
+    EXPECT_EQ(r.commit(stalled), status::no_space);
+    EXPECT_FALSE(stalled);
+    EXPECT_EQ(r.peek().data, nullptr);
+
+    std::memcpy(fresh.data, "0123456789ABCDEF", 16);
+    ASSERT_EQ(r.commit(fresh), status::ok);
     auto v = r.peek();
     ASSERT_NE(v.data, nullptr);
-    EXPECT_EQ(v.size, 2U);
-    EXPECT_EQ(std::memcmp(v.data, "ok", 2), 0);
+    EXPECT_EQ(v.size, 16U);
+    EXPECT_EQ(std::memcmp(v.data, "0123456789ABCDEF", 16), 0);
     r.pop();
     EXPECT_TRUE(r.empty());
 }
