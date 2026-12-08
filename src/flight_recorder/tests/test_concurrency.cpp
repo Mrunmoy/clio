@@ -165,8 +165,10 @@ TEST(flight_recorder_concurrency, freeze_during_concurrent_producers_critical_se
     }
 }
 
-// Overwrite with a tiny region and heavy contention: producers lap each other. Nothing
-// decoded may be torn or duplicated; lapped reservations surface as corrupt or failed commits.
+// Overwrite with a tiny region and heavy contention: producers wrap repeatedly while other
+// producers are active. Wrapping waits for in_flight == 0 (returning status::busy when another
+// reservation is still open), so no bytes are ever overwritten concurrently and nothing decoded
+// may be corrupt, torn, or duplicated.
 TEST(flight_recorder_concurrency, overwrite_contention_never_yields_torn_records)
 {
     for (int round = 0; round < 5; ++round)
@@ -216,5 +218,336 @@ TEST(flight_recorder_concurrency, overwrite_contention_never_yields_torn_records
         }
         const auto s = rec.get_stats();
         EXPECT_LE(d.records.size(), s.committed);
+        EXPECT_EQ(s.in_flight, 0U);
     }
+}
+
+TEST(flight_recorder_concurrency, overwrite_contention_critical_section_race_free)
+{
+    region_buffer region(fr::region_size(512));
+    fr::recorder rec;
+    clio::critical_section cs{mutex_enter, mutex_exit, nullptr};
+    fr::config cfg{};
+    cfg.overflow = fr::policy::overwrite_oldest;
+    cfg.cs = &cs;
+    ASSERT_EQ(rec.format(region.bytes(), cfg), status::ok);
+
+    std::atomic<bool> go{false};
+    std::atomic<std::uint32_t> total_ok{0};
+    std::vector<std::vector<std::uint32_t>> ok(k_threads);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < k_threads; ++t)
+    {
+        threads.emplace_back(
+            [&, t]
+            {
+                while (!go.load())
+                {
+                }
+                for (std::uint32_t n = 0; n < 4000; ++n)
+                {
+                    const auto p = make_payload(static_cast<std::uint32_t>(t), n);
+                    const status st = rec.append(bytes_view{p.data(), p.size()});
+                    if (st == status::ok)
+                    {
+                        ok[t].push_back(n);
+                        total_ok.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    else
+                    {
+                        EXPECT_TRUE(st == status::busy || st == status::disabled);
+                    }
+                }
+            });
+    }
+    go.store(true);
+    while (total_ok.load(std::memory_order_relaxed) < 400U)
+    {
+        std::this_thread::yield();
+    }
+    ASSERT_TRUE(rec.freeze());
+    for (auto& th : threads)
+    {
+        th.join();
+    }
+
+    std::vector<std::uint8_t> snap(fr::region_size(512));
+    std::size_t written = 0;
+    ASSERT_EQ(rec.snapshot(clio::mutable_bytes{snap.data(), snap.size()}, written), status::ok);
+    ASSERT_EQ(written, snap.size());
+
+    const auto d = decode(bytes_view{snap.data(), written});
+    ASSERT_EQ(d.st, status::ok);
+    EXPECT_FALSE(d.records.empty());
+    std::set<std::pair<std::uint32_t, std::uint32_t>> got;
+    for (const auto& r : d.records)
+    {
+        const std::uint32_t tid = rd32(r.payload.data());
+        const std::uint32_t n = rd32(r.payload.data() + 4);
+        ASSERT_LT(tid, static_cast<std::uint32_t>(k_threads));
+        EXPECT_EQ(r.payload, make_payload(tid, n));
+        EXPECT_TRUE(got.insert({tid, n}).second);
+        EXPECT_TRUE(std::binary_search(ok[tid].begin(), ok[tid].end(), n));
+    }
+    const auto s = rec.get_stats();
+    EXPECT_EQ(s.in_flight, 0U);
+    EXPECT_LE(d.records.size(), s.committed);
+}
+
+TEST(flight_recorder_concurrency, overwrite_mixed_split_reservations_and_appends_race_free)
+{
+    region_buffer region(fr::region_size(512));
+    fr::recorder rec;
+    ASSERT_EQ(rec.format(region.bytes(), fr::config{}), status::ok);
+
+    std::atomic<bool> go{false};
+    std::atomic<std::uint32_t> total_ok{0};
+    std::vector<std::vector<std::uint32_t>> ok(k_threads);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < k_threads; ++t)
+    {
+        threads.emplace_back(
+            [&, t]
+            {
+                while (!go.load())
+                {
+                }
+                for (std::uint32_t n = 0; n < 3000; ++n)
+                {
+                    const auto p = make_payload(static_cast<std::uint32_t>(t), n);
+                    if ((n % 3U) == 0U)
+                    {
+                        fr::reservation r{};
+                        const status st = rec.reserve(p.size(), r);
+                        if (st != status::ok)
+                        {
+                            EXPECT_TRUE(st == status::busy || st == status::disabled);
+                            continue;
+                        }
+                        const std::size_t half = p.size() / 2U;
+                        ASSERT_EQ(rec.write(r, p.data(), half), status::ok);
+                        if ((n % 9U) == 0U)
+                        {
+                            std::this_thread::yield();
+                        }
+                        if ((n % 12U) == 0U)
+                        {
+                            rec.abort(r);
+                            continue;
+                        }
+                        ASSERT_EQ(rec.write(r, p.data() + half, p.size() - half), status::ok);
+                        const status cst = rec.commit(r);
+                        if (cst == status::ok)
+                        {
+                            ok[t].push_back(n);
+                            total_ok.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        else
+                        {
+                            EXPECT_EQ(cst, status::disabled);
+                        }
+                    }
+                    else
+                    {
+                        const status st = rec.append(bytes_view{p.data(), p.size()});
+                        if (st == status::ok)
+                        {
+                            ok[t].push_back(n);
+                            total_ok.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        else
+                        {
+                            EXPECT_TRUE(st == status::busy || st == status::disabled);
+                        }
+                    }
+                }
+            });
+    }
+    go.store(true);
+    while (total_ok.load(std::memory_order_relaxed) < 300U)
+    {
+        std::this_thread::yield();
+    }
+    ASSERT_TRUE(rec.freeze());
+    for (auto& th : threads)
+    {
+        th.join();
+    }
+
+    const auto d = decode(region.view());
+    ASSERT_EQ(d.st, status::ok);
+    std::set<std::pair<std::uint32_t, std::uint32_t>> got;
+    for (const auto& r : d.records)
+    {
+        const std::uint32_t tid = rd32(r.payload.data());
+        const std::uint32_t n = rd32(r.payload.data() + 4);
+        ASSERT_LT(tid, static_cast<std::uint32_t>(k_threads));
+        EXPECT_EQ(r.payload, make_payload(tid, n));
+        EXPECT_TRUE(got.insert({tid, n}).second);
+        EXPECT_TRUE(std::binary_search(ok[tid].begin(), ok[tid].end(), n));
+    }
+    EXPECT_EQ(rec.get_stats().in_flight, 0U);
+}
+
+TEST(flight_recorder_concurrency, drop_newest_concurrent_producers_and_snapshot_race_free)
+{
+    region_buffer region(fr::region_size(2048));
+    fr::recorder rec;
+    fr::config cfg{};
+    cfg.overflow = fr::policy::drop_newest;
+    ASSERT_EQ(rec.format(region.bytes(), cfg), status::ok);
+
+    std::atomic<bool> go{false};
+    std::vector<std::vector<std::uint32_t>> ok(k_threads);
+    std::atomic<std::uint32_t> rejected{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < k_threads; ++t)
+    {
+        threads.emplace_back(
+            [&, t]
+            {
+                while (!go.load())
+                {
+                }
+                for (std::uint32_t n = 0; n < 2000; ++n)
+                {
+                    const auto p = make_payload(static_cast<std::uint32_t>(t), n);
+                    const status st = rec.append(bytes_view{p.data(), p.size()});
+                    if (st == status::ok)
+                    {
+                        ok[t].push_back(n);
+                    }
+                    else
+                    {
+                        EXPECT_TRUE(st == status::no_space || st == status::disabled ||
+                                    st == status::busy);
+                        rejected.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            });
+    }
+    go.store(true);
+    while (rejected.load(std::memory_order_relaxed) < 200U)
+    {
+        std::this_thread::yield();
+    }
+    ASSERT_TRUE(rec.freeze());
+    for (auto& th : threads)
+    {
+        th.join();
+    }
+
+    std::vector<std::uint8_t> snap(fr::region_size(2048));
+    std::size_t written = 0;
+    ASSERT_EQ(rec.snapshot(clio::mutable_bytes{snap.data(), snap.size()}, written), status::ok);
+    ASSERT_EQ(written, snap.size());
+
+    std::set<std::pair<std::uint32_t, std::uint32_t>> expected;
+    for (int t = 0; t < k_threads; ++t)
+    {
+        for (auto n : ok[t])
+        {
+            expected.insert({static_cast<std::uint32_t>(t), n});
+        }
+    }
+
+    const auto d = decode(bytes_view{snap.data(), written});
+    ASSERT_EQ(d.st, status::ok);
+    EXPECT_EQ(d.summary.corrupt, 0U);
+    std::set<std::pair<std::uint32_t, std::uint32_t>> got;
+    for (const auto& r : d.records)
+    {
+        const std::uint32_t tid = rd32(r.payload.data());
+        const std::uint32_t n = rd32(r.payload.data() + 4);
+        EXPECT_EQ(r.payload, make_payload(tid, n));
+        EXPECT_TRUE(got.insert({tid, n}).second);
+    }
+    EXPECT_EQ(got, expected);
+    const auto s = rec.get_stats();
+    EXPECT_EQ(s.committed, expected.size());
+    EXPECT_EQ(s.dropped + s.failed_commits, rejected.load());
+    EXPECT_EQ(s.in_flight, 0U);
+}
+
+TEST(flight_recorder_concurrency, freeze_from_fault_and_concurrent_snapshot_race_free)
+{
+    region_buffer region(fr::region_size(512));
+    fr::recorder rec;
+    ASSERT_EQ(rec.format(region.bytes(), fr::config{}), status::ok);
+
+    std::atomic<bool> go{false};
+    std::atomic<std::uint32_t> total_ok{0};
+    std::vector<std::vector<std::uint32_t>> ok(k_threads);
+    std::vector<std::thread> producers;
+    for (int t = 0; t < k_threads; ++t)
+    {
+        producers.emplace_back(
+            [&, t]
+            {
+                while (!go.load())
+                {
+                }
+                for (std::uint32_t n = 0; n < 5000; ++n)
+                {
+                    const auto p = make_payload(static_cast<std::uint32_t>(t), n);
+                    const status st = rec.append(bytes_view{p.data(), p.size()});
+                    if (st == status::ok)
+                    {
+                        ok[t].push_back(n);
+                        total_ok.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            });
+    }
+
+    // Snapshot thread polls concurrently while producers are still running and unwinding after
+    // freeze_from_fault(): verifies snapshot() never races with late post-freeze counter updates.
+    std::vector<std::uint8_t> snap(fr::region_size(512));
+    std::size_t snap_written = 0;
+    std::thread snapshotter(
+        [&]
+        {
+            while (!go.load())
+            {
+            }
+            while (rec.snapshot(clio::mutable_bytes{snap.data(), snap.size()}, snap_written) !=
+                   status::ok)
+            {
+                std::this_thread::yield();
+            }
+        });
+
+    go.store(true);
+    while (total_ok.load(std::memory_order_relaxed) < 250U)
+    {
+        std::this_thread::yield();
+    }
+    rec.freeze_from_fault(0xFA17U);
+    rec.freeze_from_fault(0xFA18U); // repeated fault call while snapshotter polls
+
+    snapshotter.join();
+    for (auto& th : producers)
+    {
+        th.join();
+    }
+
+    ASSERT_EQ(snap_written, snap.size());
+    const auto d = decode(bytes_view{snap.data(), snap_written});
+    ASSERT_EQ(d.st, status::ok);
+    EXPECT_FALSE(d.records.empty());
+    std::set<std::pair<std::uint32_t, std::uint32_t>> got;
+    for (const auto& r : d.records)
+    {
+        const std::uint32_t tid = rd32(r.payload.data());
+        const std::uint32_t n = rd32(r.payload.data() + 4);
+        ASSERT_LT(tid, static_cast<std::uint32_t>(k_threads));
+        EXPECT_EQ(r.payload, make_payload(tid, n));
+        EXPECT_TRUE(got.insert({tid, n}).second);
+        EXPECT_TRUE(std::binary_search(ok[tid].begin(), ok[tid].end(), n));
+    }
+    const auto s = rec.get_stats();
+    EXPECT_TRUE(s.frozen);
+    EXPECT_EQ(s.freeze_cause, fr::trigger_reason::fault);
+    EXPECT_EQ(s.trigger_code, 0xFA17U);
+    EXPECT_EQ(s.in_flight, 0U);
 }

@@ -97,8 +97,8 @@ std::uint32_t recorder::fetch_add(std::size_t off, std::uint32_t v) noexcept
     if (m_cs != nullptr)
     {
         const std::uint32_t s = m_cs->enter(m_cs->ctx);
-        const std::uint32_t old = word(m_base, off).load(std::memory_order_relaxed);
-        word(m_base, off).store(old + v, std::memory_order_relaxed);
+        const std::uint32_t old = word(m_base, off).load(std::memory_order_acquire);
+        word(m_base, off).store(old + v, std::memory_order_release);
         m_cs->exit(m_cs->ctx, s);
         return old;
     }
@@ -114,8 +114,8 @@ std::uint32_t recorder::fetch_or(std::size_t off, std::uint32_t v) noexcept
     if (m_cs != nullptr)
     {
         const std::uint32_t s = m_cs->enter(m_cs->ctx);
-        const std::uint32_t old = word(m_base, off).load(std::memory_order_relaxed);
-        word(m_base, off).store(old | v, std::memory_order_relaxed);
+        const std::uint32_t old = word(m_base, off).load(std::memory_order_acquire);
+        word(m_base, off).store(old | v, std::memory_order_release);
         m_cs->exit(m_cs->ctx, s);
         return old;
     }
@@ -131,11 +131,11 @@ bool recorder::cas(std::size_t off, std::uint32_t& expected, std::uint32_t desir
     if (m_cs != nullptr)
     {
         const std::uint32_t s = m_cs->enter(m_cs->ctx);
-        const std::uint32_t cur = word(m_base, off).load(std::memory_order_relaxed);
+        const std::uint32_t cur = word(m_base, off).load(std::memory_order_acquire);
         const bool hit = cur == expected;
         if (hit)
         {
-            word(m_base, off).store(desired, std::memory_order_relaxed);
+            word(m_base, off).store(desired, std::memory_order_release);
         }
         else
         {
@@ -315,12 +315,16 @@ status recorder::reserve_position(std::uint32_t total, std::uint32_t& rec_off) n
         }
         else
         {
+            // Wrap to offset 0 only when no reservation from the current lap is still in flight.
+            // Observing inflight == 0 in the c_head CAS establishes a release-acquire happens-before
+            // edge from every prior producer's completion (fetch_add on c_head) to this and all
+            // subsequent laps, so no bytes in the data area are ever overwritten concurrently.
+            if (inflight != 0)
+            {
+                return status::busy;
+            }
             rec_off = 0;
             end = total;
-        }
-        if (m_policy == policy::overwrite_oldest && end == m_cap)
-        {
-            end = 0;
         }
         next = ((inflight + 1U) << k_head_inflight_shift) | (end / 4U);
         return status::ok;
@@ -370,7 +374,7 @@ status recorder::reserve(std::size_t length, reservation& r) noexcept
     const std::uint32_t seq = fetch_add(c_next_seq, 1U);
     std::uint8_t* p = m_base + k_data_offset + rec_off;
     // Invalidate whatever header was here before touching the rest of the record.
-    word(p, r_word0).store(make_word0(k_state_reserved, seq), std::memory_order_relaxed);
+    word(p, r_word0).store(make_word0(k_state_reserved, seq), std::memory_order_release);
     // Same-core observers (fault handler, debugger halt) must see the invalidated header before
     // any payload byte. Cross-core decoders only trust records whose CRC matches.
     std::atomic_signal_fence(std::memory_order_seq_cst);
@@ -425,14 +429,9 @@ status recorder::commit(reservation& r) noexcept
         return status::invalid_argument;
     }
     std::uint8_t* p = r.data - k_record_header_size;
-    // Skip the CRC store if a later lap already reused this header, so a lapped producer does
-    // not damage the newer record's header. (A lap racing with this check is still detected:
-    // the CAS below fails and the newer record fails its CRC at decode.)
-    if (word(p, r_word0).load(std::memory_order_acquire) ==
-        make_word0(k_state_reserved, r.sequence))
-    {
-        st32(p + r_crc, r.crc);
-    }
+    // Wrapping is blocked while any reservation is in flight, so this record's bytes are owned
+    // exclusively until in_flight is decremented below.
+    st32(p + r_crc, r.crc);
 
     const std::uint32_t seq = r.sequence;
     const std::uint32_t rec_off = r.offset;
@@ -447,7 +446,6 @@ status recorder::commit(reservation& r) noexcept
     std::uint32_t expected = make_word0(k_state_reserved, seq);
     if (!cas(k_data_offset + rec_off, expected, make_word0(k_state_committed, seq)))
     {
-        // A later lap reused this space before the commit.
         saturating_add(c_failed);
         (void)fetch_add(c_head, 0U - (1U << k_head_inflight_shift));
         return status::no_space;
@@ -621,7 +619,15 @@ status recorder::snapshot(mutable_bytes dst, std::size_t& written) const noexcep
     {
         return status::no_space;
     }
-    std::memcpy(dst.data, m_base, n);
+    // Headers are immutable after format/attach; control words may still receive atomic updates
+    // from late post-freeze calls (e.g. c_dropped, c_triggers), so read them atomically; the data
+    // area is immutable once frozen && in_flight == 0 (synchronized via c_head acquire above).
+    std::memcpy(dst.data, m_base, k_control_offset);
+    for (std::size_t off = k_control_offset; off < k_data_offset; off += 4)
+    {
+        st32(dst.data + off, load(off));
+    }
+    std::memcpy(dst.data + k_data_offset, m_base + k_data_offset, m_cap);
     written = n;
     return status::ok;
 }
