@@ -19,9 +19,12 @@ Linker example: `src/flight_recorder/linker/clio_retained.ld`.
   not clear it. Nothing is allocated.
 - Overflow policy, fixed at `format()`:
   - `overwrite_oldest` (default): a new record goes at the write offset if it fits before the end
-    of the data area, otherwise at offset 0. Every older record whose bytes the new reservation
-    overlaps is lost. Bytes skipped at the end are not written, so an old record there stays
-    readable until it is overlapped (it is older history, still genuine).
+    of the data area; otherwise it wraps to offset 0 once no reservation from the current lap is
+    still in flight (`in_flight == 0`). If another producer is mid-write when the write offset
+    reaches the end of the data area, the wrapping reservation is rejected with `status::busy` and
+    counted in `dropped`, never overwriting an in-flight record. Every older committed record whose
+    bytes a new reservation overlaps is lost. Bytes skipped at the end are not written, so an old
+    record there stays readable until it is overlapped (it is older history, still genuine).
   - `drop_newest`: once a record does not fit before the end, it is rejected and counted; the
     oldest history is kept until `clear()`.
 
@@ -155,21 +158,31 @@ records lost to overwriting (verified against a reference model, see Tests).
 
 - Reservation: one compare-and-swap on the head word (offset, open-reservation count, frozen
   bit). At most 32 retries, then `status::busy` (counted as dropped); on one core retries are
-  bounded by interrupt nesting. The sequence number is taken with a fetch-add after the
-  reservation, so with preemption sequence order can differ from position order; the decoder
-  orders by sequence.
+  bounded by interrupt nesting. Within a lap, reservations occupy strictly disjoint byte ranges.
+  In `overwrite_oldest` mode, wrapping back to offset 0 requires `in_flight == 0`; if another
+  reservation is still open at the end of a lap, the wrapping reservation returns `status::busy`
+  (counted in `dropped`) rather than lapping an active writer. Because every producer releases the
+  head word (`acq_rel` decrement of `in_flight`) after finishing its writes, the wrapping CAS
+  observing `in_flight == 0` establishes a formal C++20 release-acquire happens-before edge from
+  every prior producer to the new lap. No bytes in the data area are ever overwritten concurrently
+  (verified with ThreadSanitizer with zero suppressions). The sequence number is taken with a
+  fetch-add after the reservation, so with preemption sequence order can differ from position
+  order; the decoder orders by sequence.
 - The producer then writes word0 = reserved (invalidating any old header at that offset), the
   sequence and length, copies the payload, and computes the CRC **from the caller's bytes**.
-- Commit: decrement the open-reservation count with one fetch-add. If the returned value has the
-  frozen bit, the commit fails (`status::disabled`) and the record stays reserved. Otherwise
-  compare-and-swap word0 from reserved to committed; if a later lap already reused the space the
-  CAS fails (`status::no_space`).
+- Commit: writes the CRC, checks the frozen bit, transitions word0 from reserved to committed with
+  one CAS, increments `committed`, and then decrements `in_flight` with one `acq_rel` fetch-add.
+  If the region froze before the check, the commit fails (`status::disabled`), `in_flight` is
+  decremented, and the record stays reserved.
 - `freeze()`: one fetch-or of the frozen bit. Reservations after it fail. A reservation open at
   that moment can never commit, so it is excluded from the image. A commit that passed its
-  decrement before the freeze completes with a single CAS; on a single core where the freezer
+  freeze check before the freeze completes with a single CAS; on a single core where the freezer
   preempted exactly between the two steps and the producer never resumes (fault, reset), that
   record appears reserved and is excluded. The decoder never returns a record whose bytes were
   not fully written and CRC-sealed.
+- `snapshot()`: requires `frozen && in_flight == 0` (checked via an `acquire` load of the head
+  word), copies the immutable headers, reads the control block words atomically (so late
+  post-freeze counter updates cannot race with snapshot), and copies the immutable data area.
 - Fault handler: `freeze_from_fault(code)` is lock-free, bounded (one fetch-or, a few stores, one
   CAS on the trigger word) and does not wait for any other context. It freezes immediately, even
   inside a post-trigger window.
@@ -184,12 +197,6 @@ records lost to overwriting (verified against a reference model, see Tests).
   never do. Build with `CLIO_FLIGHT_RECORDER_CS_ONLY=1` to compile the CAS path out (then a
   critical section is mandatory); this leaves no `__atomic_*` library calls
   (checked with `arm-none-eabi-g++ -mcpu=cortex-m0plus`).
-
-Known limitation: with `overwrite_oldest`, if producers lap the whole ring while another producer
-is preempted inside its copy, the preempted producer's late writes land in newer records. This is
-detected (CRC failure, failed commit) but is a data race in the C++ memory model and costs those
-records; size the ring for many times the bytes that can be written during the longest
-preemption. ThreadSanitizer reports this race in the deliberate contention test.
 
 ## Which resets preserve RAM
 

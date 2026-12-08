@@ -12,6 +12,12 @@
 //   producers on any core. Lock-free (compare-and-swap on one position word, bounded retries),
 //   never blocks, never allocates. With an injected critical_section (ARMv6-M) the position update
 //   runs inside it in constant time; copying and CRC computation never do.
+// - Race-free overwrite ownership: within a lap, reservations occupy strictly disjoint ranges.
+//   In overwrite_oldest mode, wrapping back to offset 0 requires in_flight == 0 (if another
+//   reservation is still open at the end of a lap, the wrapping reservation returns status::busy
+//   and is counted in dropped). Observing in_flight == 0 in the c_head CAS establishes a formal
+//   release-acquire happens-before edge from all prior producers to the new lap, so no bytes are
+//   ever overwritten concurrently.
 // - freeze() / freeze_from_fault() / trigger(): any context including fault handlers. One atomic
 //   read-modify-write plus a few stores; no loop that waits for another context.
 // - format() / attach() / clear() / snapshot(): not concurrent with producers (boot or after
@@ -99,7 +105,7 @@ struct stats
     std::uint32_t triggers = 0;       // all trigger requests, including ignored repeats
     std::uint32_t committed = 0;      // records committed since format (saturating)
     std::uint32_t dropped = 0;        // rejected: frozen, no space, too large, contention
-    std::uint32_t failed_commits = 0; // reserved but not committed (frozen, lapped, aborted)
+    std::uint32_t failed_commits = 0; // reserved but not committed (frozen, aborted)
     std::uint32_t next_sequence = 0;
     std::uint32_t freeze_sequence = 0; // next_sequence observed by the freezer
     std::uint32_t in_flight = 0;       // open reservations
@@ -114,7 +120,7 @@ struct attach_result
 };
 
 // Producer handle. The CRC is computed from the bytes passed to write(), never re-read from the
-// region, so a record whose bytes were overwritten concurrently fails verification at decode.
+// region, and the reserved byte range is owned exclusively until commit() or abort().
 struct reservation
 {
     std::uint8_t* data = nullptr;
@@ -155,8 +161,7 @@ public:
 
     status reserve(std::size_t length, reservation& r) noexcept;
     status write(reservation& r, const void* src, std::size_t n) noexcept;
-    // Fails with `disabled` if the region froze first, `no_space` if the reservation was
-    // overwritten by a later lap before commit, `invalid_argument` if not fully written.
+    // Fails with `disabled` if the region froze first, `invalid_argument` if not fully written.
     status commit(reservation& r) noexcept;
     void abort(reservation& r) noexcept;
 

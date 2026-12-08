@@ -73,7 +73,7 @@ public:
         std::uint32_t at = m_head;
         if (m_head + foot > m_cap)
         {
-            if (m_policy == fr::policy::drop_newest)
+            if (m_policy == fr::policy::drop_newest || !m_open.empty())
             {
                 ++dropped;
                 return false;
@@ -85,14 +85,7 @@ public:
         const auto before = live.size();
         std::erase_if(live, [&](const rec& r) { return hit(r.begin, r.end); });
         overwritten += before - live.size();
-        for (auto* p : m_open)
-        {
-            if (hit(p->begin, p->end))
-            {
-                p->lapped = true;
-            }
-        }
-        m_head = (m_policy == fr::policy::overwrite_oldest && end == m_cap) ? 0 : end;
+        m_head = end;
         out = pending{m_seq++, at, end, false, {}};
         return true;
     }
@@ -594,4 +587,44 @@ TEST(flight_recorder, reserve_crc_computed_from_local_metadata_and_fault_trigger
     region.data()[231] = 0xFF;
     rec.freeze_from_fault(0x30);
     EXPECT_EQ(rec.get_stats().triggers, 0xFFFFFFFFU);
+}
+
+TEST(flight_recorder, overwrite_wrap_waits_for_in_flight_reservations)
+{
+    // Capacity 120: fits exactly three 40-byte records (24-byte payloads).
+    region_buffer region(fr::region_size(120));
+    fr::recorder rec;
+    ASSERT_EQ(rec.format(region.bytes(), fr::config{}), status::ok);
+
+    // Open reservation 0 at [0, 40) and leave it in flight.
+    fr::reservation r0{};
+    ASSERT_EQ(rec.reserve(24, r0), status::ok);
+    const auto p0 = payload_of(0, 24);
+    ASSERT_EQ(rec.write(r0, p0.data(), p0.size()), status::ok);
+
+    // Reservations 1 and 2 fit in the remainder of the current lap ([40, 80) and [80, 120)).
+    ASSERT_EQ(rec.append(bv(payload_of(1, 24))), status::ok);
+    ASSERT_EQ(rec.append(bv(payload_of(2, 24))), status::ok);
+
+    // Next append would need to wrap to offset 0 while r0 is still in flight: must be rejected
+    // with status::busy and counted in dropped, never overwriting r0.
+    EXPECT_EQ(rec.append(bv(payload_of(3, 24))), status::busy);
+    EXPECT_EQ(rec.get_stats().dropped, 1U);
+    EXPECT_EQ(rec.get_stats().in_flight, 1U);
+
+    // Commit r0: in_flight drops to 0.
+    ASSERT_EQ(rec.commit(r0), status::ok);
+    EXPECT_EQ(rec.get_stats().in_flight, 0U);
+
+    // Now wrapping to offset 0 succeeds and overwrites record 0 cleanly.
+    ASSERT_EQ(rec.append(bv(payload_of(4, 24))), status::ok);
+    ASSERT_TRUE(rec.freeze());
+
+    const auto d = decode(region.view());
+    ASSERT_EQ(d.st, status::ok);
+    EXPECT_EQ(d.summary.corrupt, 0U);
+    ASSERT_EQ(d.records.size(), 3U);
+    EXPECT_EQ(d.records[0].payload, payload_of(1, 24));
+    EXPECT_EQ(d.records[1].payload, payload_of(2, 24));
+    EXPECT_EQ(d.records[2].payload, payload_of(4, 24));
 }
