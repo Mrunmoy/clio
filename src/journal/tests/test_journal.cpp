@@ -651,3 +651,226 @@ TEST(journal, busy_guard_protects_format_clear_mount_and_sync)
     EXPECT_EQ(r_mnt.seen, status::busy);
     hs.on_read = nullptr;
 }
+
+namespace
+{
+
+void wr16(std::uint8_t* p, std::uint16_t v)
+{
+    p[0] = static_cast<std::uint8_t>(v);
+    p[1] = static_cast<std::uint8_t>(v >> 8U);
+}
+
+void wr32(std::uint8_t* p, std::uint32_t v)
+{
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        p[i] = static_cast<std::uint8_t>(v >> (8U * i));
+    }
+}
+
+void seed_block_header(sim_storage& sim, std::uint32_t block_idx, std::uint32_t journal_id,
+                       std::uint32_t block_seq, std::uint32_t first_seq)
+{
+    const auto g = sim.geom();
+    std::uint8_t h[jr::k_block_header_size]{};
+    wr32(h + 0, jr::k_block_magic);
+    wr16(h + 4, jr::k_layout_version);
+    wr16(h + 6, static_cast<std::uint16_t>(jr::k_block_header_size));
+    wr32(h + 8, journal_id);
+    wr32(h + 12, block_seq);
+    wr32(h + 16, first_seq);
+    wr32(h + 20, g.erase_size);
+    wr32(h + 24, g.program_size);
+    wr32(h + 28, clio::wire::crc32(h, 28));
+    ASSERT_EQ(sim.program(block_idx * g.erase_size, h, sizeof h), status::ok);
+}
+
+} // namespace
+
+TEST(journal, sequence_and_block_wraparound_across_uint32_max)
+{
+    harness h(nor_options(6));
+    h.cfg.journal_id = 0x12345678U;
+    constexpr std::uint32_t k_start_bseq = 0xFFFFFFFDU;
+    constexpr std::uint32_t k_start_rseq = 0xFFFFFFFAU;
+    seed_block_header(h.sim, 0, h.cfg.journal_id, k_start_bseq, k_start_rseq);
+
+    ASSERT_EQ(h.j.mount(h.cfg), status::ok);
+    EXPECT_EQ(h.j.get_stats().next_sequence, k_start_rseq);
+
+    // ~80-byte payloads -> ~4 records per 512B block, so 48 records span ~12 blocks,
+    // crossing both record_seq 0xFFFFFFFF -> 0 and block_seq 0xFFFFFFFF -> 0 (plus full ring wrap).
+    constexpr std::uint32_t k_count = 48;
+    constexpr std::uint32_t k_maxp = 80;
+    bool saw_rseq_max = false;
+    bool saw_rseq_zero = false;
+    bool saw_bseq_max = false;
+    bool saw_bseq_zero = false;
+
+    for (std::uint32_t i = 0; i < k_count; ++i)
+    {
+        const std::uint32_t expected_seq = k_start_rseq + i;
+        ASSERT_EQ(h.j.append(bv(payload(expected_seq, k_maxp))), status::ok) << i;
+        ASSERT_EQ(h.j.sync(), status::ok);
+        const auto st = h.j.get_stats();
+        EXPECT_TRUE(st.has_written);
+        EXPECT_TRUE(st.has_durable);
+        EXPECT_EQ(st.last_written_sequence, expected_seq);
+        EXPECT_EQ(st.durable_sequence, expected_seq);
+        EXPECT_EQ(st.next_sequence, expected_seq + 1U);
+
+        // Remount from scratch on every step around the wrap boundaries and verify order + CRC.
+        if (i < 24 || i == k_count - 1U)
+        {
+            jr::journal fresh(h.sim);
+            ASSERT_EQ(fresh.mount(h.cfg), status::ok) << i;
+            EXPECT_EQ(fresh.get_stats().next_sequence, expected_seq + 1U);
+
+            std::vector<entry> recs;
+            std::vector<std::uint8_t> buf(fresh.max_payload());
+            jr::enumerate_summary sum{};
+            ASSERT_EQ(
+                fresh.for_each(clio::mutable_bytes{buf.data(), buf.size()}, collect, &recs, &sum),
+                status::ok);
+            ASSERT_FALSE(recs.empty());
+            EXPECT_EQ(sum.gaps, 0U) << i;
+            EXPECT_EQ(sum.incomplete, 0U) << i;
+            EXPECT_EQ(recs.back().info.sequence, expected_seq);
+
+            for (std::size_t k = 0; k < recs.size(); ++k)
+            {
+                const std::uint32_t s = recs[k].info.sequence;
+                EXPECT_EQ(recs[k].bytes, payload(s, k_maxp));
+                if (s == 0xFFFFFFFFU)
+                {
+                    saw_rseq_max = true;
+                }
+                if (s == 0x00000000U)
+                {
+                    saw_rseq_zero = true;
+                }
+                if (recs[k].info.block_sequence == 0xFFFFFFFFU)
+                {
+                    saw_bseq_max = true;
+                }
+                if (recs[k].info.block_sequence == 0x00000000U)
+                {
+                    saw_bseq_zero = true;
+                }
+                if (k > 0)
+                {
+                    EXPECT_EQ(s, recs[k - 1].info.sequence + 1U);
+                    const auto bdiff = static_cast<std::int32_t>(recs[k].info.block_sequence -
+                                                                 recs[k - 1].info.block_sequence);
+                    EXPECT_GE(bdiff, 0);
+                    EXPECT_LE(bdiff, 1);
+                }
+            }
+        }
+    }
+
+    EXPECT_TRUE(saw_rseq_max);
+    EXPECT_TRUE(saw_rseq_zero);
+    EXPECT_TRUE(saw_bseq_max);
+    EXPECT_TRUE(saw_bseq_zero);
+    EXPECT_EQ(h.sim.violations, 0U);
+}
+
+TEST(journal, power_loss_and_torn_writes_across_wrap_boundary)
+{
+    // Pre-seed at block_seq = 0xFFFFFFFE, record_seq = 0xFFFFFFFC so the very next few records
+    // cross both record_seq 0xFFFFFFFF -> 0 and block_seq 0xFFFFFFFF -> 0.
+    constexpr std::uint32_t k_journal_id = 0xCAFEBABEU;
+    constexpr std::uint32_t k_start_bseq = 0xFFFFFFFEU;
+    constexpr std::uint32_t k_start_rseq = 0xFFFFFFFCU;
+    constexpr std::uint32_t k_maxp = 96;
+
+    // Build a clean baseline up to the block 0xFFFFFFFF boundary, then test torn writes at
+    // multiple byte budgets spanning record header, payload, commit marker, and block 0x00000000
+    // opening.
+    const std::int64_t budgets[] = {0, 4, 12, 24, 48, 80, 110, 125};
+    for (std::uint32_t pre_records : {3U, 5U, 8U, 10U})
+    {
+        for (std::int64_t cut_budget : budgets)
+        {
+            harness base(nor_options(6));
+            base.cfg.journal_id = k_journal_id;
+            seed_block_header(base.sim, 0, k_journal_id, k_start_bseq, k_start_rseq);
+            ASSERT_EQ(base.j.mount(base.cfg), status::ok);
+
+            std::uint32_t next_id = k_start_rseq;
+            for (std::uint32_t i = 0; i < pre_records; ++i)
+            {
+                ASSERT_EQ(base.j.append(bv(payload(next_id, k_maxp))), status::ok);
+                ++next_id;
+            }
+            ASSERT_EQ(base.j.sync(), status::ok);
+            const std::uint32_t durable_last = next_id - 1U;
+
+            // Inject power cut during the next append (which may cross 0xFFFFFFFF -> 0 for
+            // record_seq and/or open block_seq 0xFFFFFFFF or 0x00000000).
+            base.sim.program_budget = cut_budget;
+            const status st = base.j.append(bv(payload(next_id, k_maxp)));
+            const bool cut_happened = (st != status::ok);
+
+            base.sim.power_cycle();
+            jr::journal recovered(base.sim);
+            ASSERT_EQ(recovered.mount(base.cfg), status::ok)
+                << "pre=" << pre_records << " budget=" << cut_budget;
+
+            std::vector<entry> recs;
+            std::vector<std::uint8_t> buf(recovered.max_payload());
+            jr::enumerate_summary sum{};
+            ASSERT_EQ(recovered.for_each(clio::mutable_bytes{buf.data(), buf.size()}, collect,
+                                         &recs, &sum),
+                      status::ok);
+            EXPECT_EQ(sum.gaps, 0U) << "pre=" << pre_records << " budget=" << cut_budget;
+            ASSERT_FALSE(recs.empty());
+            // Every durable record before the cut must survive intact.
+            bool found_durable_last = false;
+            for (std::size_t k = 0; k < recs.size(); ++k)
+            {
+                const std::uint32_t s = recs[k].info.sequence;
+                EXPECT_EQ(recs[k].bytes, payload(s, k_maxp));
+                if (s == durable_last)
+                {
+                    found_durable_last = true;
+                }
+                if (k > 0)
+                {
+                    EXPECT_EQ(s, recs[k - 1].info.sequence + 1U);
+                }
+            }
+            EXPECT_TRUE(found_durable_last) << "pre=" << pre_records << " budget=" << cut_budget;
+
+            // After recovery, appending more records across further wrap transitions must work
+            // cleanly with zero NOR violations.
+            const std::uint32_t resume_seq = recovered.get_stats().next_sequence;
+            for (std::uint32_t j = 0; j < 6; ++j)
+            {
+                const std::uint32_t s = resume_seq + j;
+                ASSERT_EQ(recovered.append(bv(payload(s, k_maxp))), status::ok)
+                    << "pre=" << pre_records << " budget=" << cut_budget << " j=" << j
+                    << " cut=" << cut_happened;
+            }
+            ASSERT_EQ(recovered.sync(), status::ok);
+
+            jr::journal verify(base.sim);
+            ASSERT_EQ(verify.mount(base.cfg), status::ok);
+            recs.clear();
+            sum = {};
+            ASSERT_EQ(
+                verify.for_each(clio::mutable_bytes{buf.data(), buf.size()}, collect, &recs, &sum),
+                status::ok);
+            ASSERT_FALSE(recs.empty());
+            EXPECT_EQ(recs.back().info.sequence, resume_seq + 5U);
+            for (const auto& e : recs)
+            {
+                EXPECT_EQ(e.bytes, payload(e.info.sequence, k_maxp));
+            }
+            EXPECT_EQ(base.sim.violations, 0U);
+        }
+    }
+}
+

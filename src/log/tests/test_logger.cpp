@@ -5,8 +5,11 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cstring>
 #include <string>
+#include <thread>
+#include <vector>
 
 using namespace clio;
 
@@ -361,4 +364,173 @@ TEST(Logger, FilterSamplingGlobalAndPerModule)
 
     EXPECT_EQ(f.set_module_sample(CLIO_MAX_MODULES + 1, 2), status::invalid_argument);
     EXPECT_EQ(f.clear_module_sample(CLIO_MAX_MODULES + 1), status::invalid_argument);
+}
+
+TEST_F(LoggerTest, TakeStatsResetsAndReturnsExactDeltas)
+{
+    detail::site info_site{10, 1, CLIO_LEVEL_INFO, wire::kind::log};
+    detail::site err_site{11, 1, CLIO_LEVEL_ERROR, wire::kind::log};
+    lg.set_priority_level(level::error);
+
+    // Emit normal, truncated, and overflow records (both low- and high-priority).
+    ASSERT_EQ(lg.emit(info_site, 1U), status::ok);
+    std::string big(CLIO_MAX_STRING_ARG + 16, 'x');
+    ASSERT_EQ(lg.emit(info_site, big.c_str()), status::truncated);
+
+    std::uint64_t expected_emitted = 2;
+    std::uint64_t expected_dropped = 0;
+    std::uint64_t expected_prio_dropped = 0;
+    for (int i = 0; i < 150; ++i)
+    {
+        if (lg.emit(info_site, static_cast<unsigned>(i)) == status::ok)
+        {
+            ++expected_emitted;
+        }
+        else
+        {
+            ++expected_dropped;
+        }
+    }
+    for (int i = 0; i < 10; ++i)
+    {
+        if (lg.emit(err_site, static_cast<unsigned>(i)) == status::ok)
+        {
+            ++expected_emitted;
+        }
+        else
+        {
+            ++expected_dropped;
+            ++expected_prio_dropped;
+        }
+    }
+    ASSERT_GT(expected_dropped, 0U);
+    ASSERT_GT(expected_prio_dropped, 0U);
+
+    const log::logger_stats d1 = lg.take_stats();
+    EXPECT_EQ(d1.emitted, expected_emitted);
+    EXPECT_EQ(d1.dropped, expected_dropped);
+    EXPECT_EQ(d1.truncated, 1U);
+    EXPECT_EQ(d1.priority_dropped, expected_prio_dropped);
+
+    // Counters must be zeroed immediately after take_stats().
+    const log::logger_stats after = lg.stats();
+    EXPECT_EQ(after.emitted, 0U);
+    EXPECT_EQ(after.dropped, 0U);
+    EXPECT_EQ(after.truncated, 0U);
+    EXPECT_EQ(after.priority_dropped, 0U);
+
+    // Drain ring and emit one more batch; second take_stats() returns only the new delta.
+    while (!ring.empty())
+    {
+        ring.pop();
+    }
+    ASSERT_EQ(lg.emit(err_site, 99U), status::ok);
+    const log::logger_stats d2 = lg.take_stats();
+    EXPECT_EQ(d2.emitted, 1U);
+    EXPECT_EQ(d2.dropped, 0U);
+    EXPECT_EQ(d2.truncated, 0U);
+    EXPECT_EQ(d2.priority_dropped, 0U);
+}
+
+TEST(Logger, TakeStatsConcurrentExactAccounting)
+{
+    alignas(8) std::uint8_t mem[4096]{};
+    buffer::mpsc_ring ring;
+    ASSERT_EQ(ring.init(mem, sizeof mem, 1024), status::ok);
+    log::logger lg;
+    ASSERT_EQ(lg.init(ring), status::ok);
+    lg.set_priority_level(level::error);
+
+    constexpr unsigned k_producers = 4;
+    constexpr std::uint64_t k_per_producer = 50000;
+    std::atomic<bool> producers_done{false};
+    std::atomic<std::uint64_t> delivered{0};
+    std::atomic<std::uint64_t> total_emitted{0};
+    std::atomic<std::uint64_t> total_dropped{0};
+    std::atomic<std::uint64_t> total_truncated{0};
+    std::atomic<std::uint64_t> total_prio_dropped{0};
+    std::atomic<std::uint64_t> expected_prio_dropped{0};
+
+    auto accumulate = [&]() noexcept
+    {
+        const auto d = lg.take_stats();
+        total_emitted.fetch_add(d.emitted, std::memory_order_relaxed);
+        total_dropped.fetch_add(d.dropped, std::memory_order_relaxed);
+        total_truncated.fetch_add(d.truncated, std::memory_order_relaxed);
+        total_prio_dropped.fetch_add(d.priority_dropped, std::memory_order_relaxed);
+    };
+
+    std::thread consumer(
+        [&]
+        {
+            std::uint64_t iters = 0;
+            while (!producers_done.load(std::memory_order_acquire))
+            {
+                if (ring.peek().data != nullptr)
+                {
+                    ring.pop();
+                    delivered.fetch_add(1, std::memory_order_relaxed);
+                }
+                else
+                {
+                    std::this_thread::yield();
+                }
+                if ((++iters & 127U) == 0U)
+                {
+                    accumulate();
+                }
+            }
+            while (ring.peek().data != nullptr)
+            {
+                ring.pop();
+                delivered.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+
+    std::vector<std::thread> threads;
+    for (unsigned p = 0; p < k_producers; ++p)
+    {
+        threads.emplace_back(
+            [&, p]
+            {
+                detail::site low_site{100 + p, 1, CLIO_LEVEL_INFO, wire::kind::log};
+                detail::site high_site{200 + p, 1, CLIO_LEVEL_ERROR, wire::kind::log};
+                std::uint64_t local_prio_drops = 0;
+                for (std::uint64_t i = 0; i < k_per_producer; ++i)
+                {
+                    if ((i & 15U) == 0U)
+                    {
+                        if (!ok(lg.emit(high_site, p, i)))
+                        {
+                            ++local_prio_drops;
+                        }
+                    }
+                    else
+                    {
+                        (void)lg.emit(low_site, p, i);
+                    }
+                }
+                expected_prio_dropped.fetch_add(local_prio_drops, std::memory_order_relaxed);
+            });
+    }
+
+    for (auto& t : threads)
+    {
+        t.join();
+    }
+    producers_done.store(true, std::memory_order_release);
+    consumer.join();
+    accumulate();
+
+    const std::uint64_t attempted = k_producers * k_per_producer;
+    EXPECT_EQ(total_emitted.load() + total_dropped.load(), attempted);
+    EXPECT_EQ(delivered.load(), total_emitted.load());
+    EXPECT_EQ(total_truncated.load(), 0U);
+    EXPECT_EQ(total_prio_dropped.load(), expected_prio_dropped.load());
+    // Final counters must be zero.
+    const auto rem = lg.stats();
+    EXPECT_EQ(rem.emitted, 0U);
+    EXPECT_EQ(rem.dropped, 0U);
+    EXPECT_EQ(rem.truncated, 0U);
+    EXPECT_EQ(rem.priority_dropped, 0U);
 }
