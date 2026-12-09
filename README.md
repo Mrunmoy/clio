@@ -1,3 +1,17 @@
+<p align="center">
+  <img src="assets/banner.png" alt="Clio — Embedded-First C++20 Observability & Diagnostics" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Mrunmoy/clio/actions/workflows/ci.yml"><img src="https://github.com/Mrunmoy/clio/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Mrunmoy/clio/releases"><img src="https://img.shields.io/github/v/release/Mrunmoy/clio?label=release" alt="Release"></a>
+  <img src="https://img.shields.io/badge/C%2B%2B-20-blue" alt="C++20">
+  <img src="https://img.shields.io/badge/heap%20alloc-0%20bytes-brightgreen" alt="Zero Heap Alloc">
+  <img src="https://img.shields.io/badge/platforms-Cortex--M0%2B%20%7C%20M3%20%7C%20M4%20%7C%20M7%20%7C%20A9%20%7C%20AArch64%20%7C%20x86--64-informational" alt="Platforms">
+  <img src="https://img.shields.io/badge/sanitizers-ASan%20%2B%20UBSan%20%2B%20TSan-brightgreen" alt="Sanitizers">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
+</p>
+
 # Clio
 
 Embedded-first observability for C++20: structured and deferred binary logging, tracing,
