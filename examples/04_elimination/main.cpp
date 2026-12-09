@@ -18,7 +18,7 @@ namespace
 
 std::uint32_t g_evaluated = 0;
 
-std::uint32_t expensive_computation(std::uint32_t x) noexcept
+[[maybe_unused]] std::uint32_t expensive_computation(std::uint32_t x) noexcept
 {
     ++g_evaluated;
     return x * 3U;
