@@ -302,6 +302,7 @@ TEST(flight_recorder_concurrency, overwrite_mixed_split_reservations_and_appends
 
     std::atomic<bool> go{false};
     std::atomic<std::uint32_t> total_ok{0};
+    std::atomic<int> finished{0};
     std::vector<std::vector<std::uint32_t>> ok(k_threads);
     std::vector<std::thread> threads;
     for (int t = 0; t < k_threads; ++t)
@@ -361,10 +362,12 @@ TEST(flight_recorder_concurrency, overwrite_mixed_split_reservations_and_appends
                         }
                     }
                 }
+                finished.fetch_add(1, std::memory_order_release);
             });
     }
     go.store(true);
-    while (total_ok.load(std::memory_order_relaxed) < 300U)
+    while (total_ok.load(std::memory_order_relaxed) < 300U &&
+           finished.load(std::memory_order_acquire) < k_threads)
     {
         std::this_thread::yield();
     }
