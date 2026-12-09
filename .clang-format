@@ -35,7 +35,7 @@ AlignTrailingComments: true
 SortIncludes: CaseSensitive
 IncludeBlocks: Regroup
 IncludeCategories:
-  # Clio headers
+  # Clio internal headers: "clio/..." or "module/name.hpp"
   - Regex: '^"'
     Priority: 1
   # External / platform headers in angle brackets with a path or extension

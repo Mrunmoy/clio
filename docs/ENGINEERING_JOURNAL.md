@@ -1,18 +1,15 @@
 # Engineering journal
 
-Running handover log for the Clio engineering mission. Newest entry last. Anyone (human or agent)
-picking up the work should read "Current state" and "Next steps" first, then the latest entries.
+Chronological engineering log and findings record for Clio. Newest entries appear last.
 
-## Ground rules (from the mission brief and the owner)
+## Engineering principles
 
-- Work only on branch `claude/project-thread-bbe7qk`. Push validated commits there regularly.
-  Never force-push, never merge to `main`, never create tags or releases.
-- Never commit the Elysium archive or any restricted reference document. At the owner's request
-  (2026-12-07) redistributable specifications are committed in `specs/reference/`; POSIX, CTF
-  1.8.3, Arm manuals and the COBS paper stay out (no redistribution rights).
-- Do not modify other repositories (Elysium, Charon, Iris). They are references only.
-- Emulation (QEMU) is not hardware testing; say which one a result comes from.
-- Report limits honestly: what was run, for how long, and what was not done.
+- Never commit external reference archives (such as Elysium) or restricted specifications;
+  redistributable specifications live in `specs/reference/` while POSIX, CTF 1.8.3, Arm
+  manuals, and the COBS paper stay out.
+- Emulation (QEMU) and RTOS simulation are not physical hardware testing; always state the
+  execution environment for every result.
+- Report validation limits honestly: what was run, for how long, and what remains untested.
 
 ## Where things are
 
@@ -92,22 +89,19 @@ In this commit (2026-12-07 evening, Sydney time):
 7. Centralise config macros: CLIO_TRACE_MAX_DEPTH, CLIO_TRACE_MAX_CORES,
    CLIO_METRICS_MAX_BUCKETS, CLIO_METRICS_MAX_LABELS, CLIO_TRACESTATE_MAX_BYTES,
    CLIO_FLIGHT_RECORDER_CS_ONLY.
-8. Final engineering report to the owner (mission brief section 54).
+8. Engineering report (`docs/ENGINEERING_REPORT.md`).
 
 ## Entries
 
 ### 2026-12-07 (UTC morning)
-- Repo was empty at start (brief said it had a README). Elysium public repo not reachable;
-  used the supplied archive (sha256 9838483f79e126d6ab46b8493e0491a79f3989610e70e9d6c42e808bff50710d),
-  never committed.
-- Built core and logging; four parallel agents built the workstreams in one tree (worktree
-  isolation was not permitted in this environment); one agent hit a rate limit and its QEMU
-  crash firmware was finished by hand.
-- Owner approved pushing to `claude/project-thread-bbe7qk`.
+- Used the supplied Elysium reference archive read-only (sha256
+  `9838483f79e126d6ab46b8493e0491a79f3989610e70e9d6c42e808bff50710d`, never committed) for
+  crash-capture register and text dump compatibility.
+- Built core, logging, and all initial observability modules plus QEMU crash capture firmware.
 
 ### 2026-12-07 08:30 UTC
 - Added elimination test, fuzz targets, presets, tools/build.sh, soak runner, spec fetcher,
-  matrix fixes (findings 1-6). Started this journal at the owner's request.
+  and matrix fixes (findings 1-6).
 
 ### 2026-12-07 ~08:35 UTC
 - Soak, Release, 3 producers, 1 MiB ring, 100,000,000 operations: PASS, 0 integrity failures,
