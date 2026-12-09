@@ -36,7 +36,7 @@ constexpr std::uint32_t k_p2_low_flood = 260U;
 constexpr std::uint32_t k_p2_high_burst = 8U;
 
 // Sized cleanly for qemu_cortex_m3 (lm3s6965: 64 KB SRAM).
-alignas(4) std::array<std::uint8_t, 8192> g_ring_mem{};
+alignas(8) std::array<std::uint8_t, 8192> g_ring_mem{};
 clio::buffer::mpsc_ring g_ring;
 clio::clock_source g_clk{};
 clio::context_source g_ctx{};
