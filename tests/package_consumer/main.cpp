@@ -9,7 +9,7 @@
 
 int main()
 {
-    alignas(4) static unsigned char mem[1024];
+    alignas(8) static unsigned char mem[1024];
     static clio::buffer::mpsc_ring ring;
     if (ring.init(mem, sizeof mem) != clio::status::ok)
     {

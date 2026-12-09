@@ -63,7 +63,7 @@ std::uint32_t check_word(std::uint32_t p, std::uint32_t c)
     return x ^ (x >> 15U);
 }
 
-alignas(4) std::uint8_t g_ring_mem[2048];
+alignas(8) std::uint8_t g_ring_mem[2048];
 clio::buffer::mpsc_ring g_ring;
 clio::log::logger g_log;
 

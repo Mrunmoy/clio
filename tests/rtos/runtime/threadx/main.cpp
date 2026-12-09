@@ -40,7 +40,7 @@ constexpr std::uint32_t k_p2_high_burst = 12U;
 constexpr ULONG k_stack_size = 1024UL;
 constexpr ULONG k_byte_pool_size = 32768UL;
 
-alignas(4) std::array<std::uint8_t, 16384> g_ring_mem{};
+alignas(8) std::array<std::uint8_t, 16384> g_ring_mem{};
 clio::buffer::mpsc_ring g_ring;
 clio::clock_source g_clk{};
 clio::context_source g_ctx{};

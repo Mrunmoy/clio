@@ -44,7 +44,7 @@ TEST(RtosAdapters, FreeRtosWiringAndHooks)
 {
     trace_guard guard;
 
-    alignas(4) std::array<std::uint8_t, 4096> mem{};
+    alignas(8) std::array<std::uint8_t, 4096> mem{};
     clio::buffer::mpsc_ring ring;
     ASSERT_EQ(ring.init(mem.data(), static_cast<std::uint32_t>(mem.size())), clio::status::ok);
 
@@ -134,7 +134,7 @@ TEST(RtosAdapters, ZephyrWiringAndHooks)
 {
     trace_guard guard;
 
-    alignas(4) std::array<std::uint8_t, 4096> mem{};
+    alignas(8) std::array<std::uint8_t, 4096> mem{};
     clio::buffer::mpsc_ring ring;
     ASSERT_EQ(ring.init(mem.data(), static_cast<std::uint32_t>(mem.size())), clio::status::ok);
 
@@ -194,7 +194,7 @@ TEST(RtosAdapters, ThreadXWiringAndHooks)
 {
     trace_guard guard;
 
-    alignas(4) std::array<std::uint8_t, 4096> mem{};
+    alignas(8) std::array<std::uint8_t, 4096> mem{};
     clio::buffer::mpsc_ring ring;
     ASSERT_EQ(ring.init(mem.data(), static_cast<std::uint32_t>(mem.size())), clio::status::ok);
 

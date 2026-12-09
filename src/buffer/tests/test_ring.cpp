@@ -19,10 +19,11 @@ using clio::buffer::mpsc_ring;
 using clio::buffer::reservation;
 using clio::buffer::ring_config;
 
-static_assert(!std::is_copy_constructible_v<reservation>, "reservation must be move-only");
-static_assert(!std::is_copy_assignable_v<reservation>, "reservation must be move-only");
-static_assert(std::is_move_constructible_v<reservation>, "reservation must be movable");
-static_assert(std::is_move_assignable_v<reservation>, "reservation must be movable");
+static_assert(!std::is_copy_constructible_v<reservation> &&
+                  !std::is_copy_assignable_v<reservation> &&
+                  !std::is_move_assignable_v<reservation> &&
+                  std::is_move_constructible_v<reservation>,
+              "reservation must be move-constructible only");
 
 namespace
 {
@@ -48,6 +49,7 @@ TEST(Ring, RejectsBadGeometry)
     mpsc_ring r;
     EXPECT_EQ(r.init(a.bytes, 100), status::invalid_argument);
     EXPECT_EQ(r.init(a.bytes + 1, 128), status::invalid_argument);
+    EXPECT_EQ(r.init(a.bytes + 4, 128), status::invalid_argument);
     EXPECT_EQ(r.init(nullptr, 128), status::invalid_argument);
     EXPECT_EQ(r.init(a.bytes, 32), status::invalid_argument);
     EXPECT_EQ(r.init(a.bytes, 128, 128), status::invalid_argument);
@@ -208,7 +210,8 @@ TEST(Ring, ModelCheckRandomOperations)
                 {
                     // A rejection is only allowed when the ring genuinely lacks room.
                     // pad < need, so used + 2 * need must exceed the capacity.
-                    const std::uint32_t need = (len + 11U) & ~3U;
+                    const std::uint32_t need =
+                        clio::buffer::detail::align8(clio::buffer::detail::k_header_size + len);
                     ASSERT_GT(r.used_bytes() + 2U * need, 512U);
                 }
             }
@@ -455,7 +458,7 @@ TEST(Ring, ReservationMoveOnlyAndConsumedOnCommitOrAbort)
     auto r1 = r.reserve(12);
     ASSERT_TRUE(r1);
     const std::uint8_t* ptr = r1.data;
-    const std::uint32_t gen = r1.gen;
+    const std::uint64_t gen = r1.gen;
     reservation r2(std::move(r1));
     EXPECT_FALSE(r1);
     EXPECT_EQ(r1.data, nullptr);
@@ -467,19 +470,13 @@ TEST(Ring, ReservationMoveOnlyAndConsumedOnCommitOrAbort)
     EXPECT_EQ(r2.data, ptr);
     EXPECT_EQ(r2.gen, gen);
     EXPECT_EQ(r2.owner, &r);
-
-    // Move assignment clears the source reservation.
-    reservation r3;
-    r3 = std::move(r2);
-    EXPECT_FALSE(r2);
-    EXPECT_TRUE(r3);
-    std::memcpy(r3.data, "0123456789AB", 12);
+    std::memcpy(r2.data, "0123456789AB", 12);
 
     // Double commit and abort-after-commit are rejected cleanly.
-    EXPECT_EQ(r.commit(r3), status::ok);
-    EXPECT_FALSE(r3);
-    EXPECT_EQ(r.commit(r3), status::invalid_argument);
-    EXPECT_EQ(r.abort(r3), status::invalid_argument);
+    EXPECT_EQ(r.commit(r2), status::ok);
+    EXPECT_FALSE(r2);
+    EXPECT_EQ(r.commit(r2), status::invalid_argument);
+    EXPECT_EQ(r.abort(r2), status::invalid_argument);
     EXPECT_EQ(r.stats().committed, 1U);
     EXPECT_EQ(r.stats().aborted, 0U);
 
@@ -573,7 +570,7 @@ TEST(Ring, CriticalSectionGuardsReserve)
     EXPECT_EQ(tracker.last_exit_state, 0xA501U);
     EXPECT_FALSE(tracker.inside);
 
-    // Fill the remaining capacity (28 + 28 = 56 <= 64).
+    // Fill the remaining capacity (32 + 32 = 64 <= 64).
     auto r2 = r.reserve(20);
     ASSERT_TRUE(r2);
     EXPECT_EQ(tracker.enters, 2U);
@@ -650,8 +647,8 @@ TEST(Ring, PopGuardsPadAndCorruptHeader)
 
     // Corrupt a committed header's length so off + slot > m_cap, then call pop().
     ASSERT_EQ(r.write("hello", 5), status::ok);
-    const std::uint32_t bad_hdr =
-        clio::buffer::detail::k_committed | (1000U << clio::buffer::detail::k_len_shift);
+    const std::uint64_t bad_hdr =
+        clio::buffer::detail::make_header(clio::buffer::detail::k_committed, 1000U, 1ULL);
     // Record is at offset 48 (after 48-byte record at 0..48).
     std::memcpy(a.bytes + 48, &bad_hdr, sizeof bad_hdr);
     r.pop();
@@ -671,8 +668,8 @@ TEST(Ring, InitResetsCorruptAndStats)
     ASSERT_TRUE(res);
     EXPECT_EQ(r.abort(res), status::ok);
     // Corrupt header at offset 0 to set m_corrupt.
-    const std::uint32_t bad_hdr =
-        clio::buffer::detail::k_committed | (500U << clio::buffer::detail::k_len_shift);
+    const std::uint64_t bad_hdr =
+        clio::buffer::detail::make_header(clio::buffer::detail::k_committed, 500U, 1ULL);
     std::memcpy(a.bytes, &bad_hdr, sizeof bad_hdr);
     EXPECT_EQ(r.peek().data, nullptr);
     ASSERT_TRUE(r.corrupt());
@@ -700,7 +697,7 @@ TEST(Ring, RecoverAllHandlesEmptyStallWindowAndCorruptAndRejectsStaleHandle)
     auto stalled = r.reserve(16);
     ASSERT_TRUE(stalled);
     // Simulate a producer dying before writing the k_reserved header (k_empty stall window).
-    std::uint32_t zero = 0;
+    const std::uint64_t zero = 0ULL;
     std::memcpy(a.bytes + stalled.offset, &zero, sizeof zero);
     EXPECT_FALSE(r.recover_stalled());
     EXPECT_EQ(r.peek().data, nullptr);
@@ -730,4 +727,190 @@ TEST(Ring, RecoverAllHandlesEmptyStallWindowAndCorruptAndRejectsStaleHandle)
     EXPECT_EQ(std::memcmp(v.data, "0123456789ABCDEF", 16), 0);
     r.pop();
     EXPECT_TRUE(r.empty());
+}
+
+// Deterministic adversarial regression test for the old split gen/meta TOCTOU window:
+// Reuse the exact same slot offset and payload size exactly 256 generations later so the low 8
+// bits of generation collide identically. The single 64-bit CAS must reject the stale handle.
+TEST(Ring, Adversarial256GenLow8BitCollisionRejectedAtomically)
+{
+    arena a;
+    mpsc_ring r;
+    // 64-byte ring with 24-byte payloads (8-byte header + 24-byte payload = 32 bytes/slot):
+    // exactly 2 slots per wrap (offset 0 and offset 32), so 256 generations lands back at offset 0.
+    ASSERT_EQ(r.init(a.bytes, 64), status::ok);
+
+    // 1. Late commit() collision test.
+    auto stale_commit = r.reserve(24);
+    ASSERT_TRUE(stale_commit);
+    ASSERT_EQ(stale_commit.offset, 0U);
+    ASSERT_TRUE(r.recover_stalled());
+    EXPECT_EQ(r.peek().data, nullptr);
+    ASSERT_TRUE(r.empty());
+
+    for (std::uint32_t i = 0; i < 255U; ++i)
+    {
+        auto tmp = r.reserve(24);
+        ASSERT_TRUE(tmp);
+        std::memset(tmp.data, static_cast<int>(i & 0xFFU), 24);
+        ASSERT_EQ(r.commit(tmp), status::ok);
+        ASSERT_NE(r.peek().data, nullptr);
+        r.pop();
+    }
+
+    auto live_after_256 = r.reserve(24);
+    ASSERT_TRUE(live_after_256);
+    ASSERT_EQ(live_after_256.offset, stale_commit.offset);
+    ASSERT_EQ(live_after_256.size, stale_commit.size);
+    ASSERT_EQ(live_after_256.gen, stale_commit.gen + 256ULL);
+    ASSERT_EQ(live_after_256.gen & 0xFFULL, stale_commit.gen & 0xFFULL);
+
+    std::memcpy(live_after_256.data, "LIVE_COMMIT_AFTER_256GEN", 24);
+    EXPECT_EQ(r.commit(stale_commit), status::no_space);
+    EXPECT_FALSE(stale_commit);
+    EXPECT_EQ(r.peek().data, nullptr);
+
+    ASSERT_EQ(r.commit(live_after_256), status::ok);
+    auto v = r.peek();
+    ASSERT_NE(v.data, nullptr);
+    ASSERT_EQ(v.size, 24U);
+    EXPECT_EQ(std::memcmp(v.data, "LIVE_COMMIT_AFTER_256GEN", 24), 0);
+    r.pop();
+    EXPECT_TRUE(r.empty());
+
+    // 2. Late abort() collision test.
+    auto stale_abort = r.reserve(24);
+    ASSERT_TRUE(stale_abort);
+    const std::uint32_t target_off = stale_abort.offset;
+    ASSERT_TRUE(r.recover_stalled());
+    EXPECT_EQ(r.peek().data, nullptr);
+    ASSERT_TRUE(r.empty());
+
+    for (std::uint32_t i = 0; i < 255U; ++i)
+    {
+        auto tmp = r.reserve(24);
+        ASSERT_TRUE(tmp);
+        std::memset(tmp.data, static_cast<int>(i & 0xFFU), 24);
+        ASSERT_EQ(r.commit(tmp), status::ok);
+        ASSERT_NE(r.peek().data, nullptr);
+        r.pop();
+    }
+
+    auto live_abort_target = r.reserve(24);
+    ASSERT_TRUE(live_abort_target);
+    ASSERT_EQ(live_abort_target.offset, target_off);
+    ASSERT_EQ(live_abort_target.size, stale_abort.size);
+    ASSERT_EQ(live_abort_target.gen, stale_abort.gen + 256ULL);
+    ASSERT_EQ(live_abort_target.gen & 0xFFULL, stale_abort.gen & 0xFFULL);
+
+    std::memcpy(live_abort_target.data, "LIVE_ABORT_AFTER_256GEN!", 24);
+    const std::uint32_t aborted_before = r.stats().aborted;
+    EXPECT_EQ(r.abort(stale_abort), status::no_space);
+    EXPECT_FALSE(stale_abort);
+    EXPECT_EQ(r.stats().aborted, aborted_before);
+    EXPECT_EQ(r.peek().data, nullptr);
+
+    ASSERT_EQ(r.commit(live_abort_target), status::ok);
+    v = r.peek();
+    ASSERT_NE(v.data, nullptr);
+    ASSERT_EQ(v.size, 24U);
+    EXPECT_EQ(std::memcmp(v.data, "LIVE_ABORT_AFTER_256GEN!", 24), 0);
+    r.pop();
+    EXPECT_TRUE(r.empty());
+    EXPECT_FALSE(r.corrupt());
+}
+
+TEST(Ring, StaleTokenRejectedAcrossInitAndRecoverAll)
+{
+    arena a;
+    mpsc_ring r;
+    ASSERT_EQ(r.init(a.bytes, 128), status::ok);
+
+    // Hold stale tokens across init() reinitialisation.
+    auto stale_commit = r.reserve(16);
+    ASSERT_TRUE(stale_commit);
+    ASSERT_EQ(stale_commit.offset, 0U);
+
+    ASSERT_EQ(r.init(a.bytes, 128), status::ok);
+    auto fresh = r.reserve(16);
+    ASSERT_TRUE(fresh);
+    ASSERT_EQ(fresh.offset, 0U);
+    EXPECT_GT(fresh.gen, stale_commit.gen);
+
+    std::memcpy(fresh.data, "POST_INIT_COMMIT", 16);
+    EXPECT_EQ(r.commit(stale_commit), status::no_space);
+    EXPECT_FALSE(stale_commit);
+    EXPECT_EQ(r.peek().data, nullptr);
+    ASSERT_EQ(r.commit(fresh), status::ok);
+    auto v = r.peek();
+    ASSERT_NE(v.data, nullptr);
+    EXPECT_EQ(std::memcmp(v.data, "POST_INIT_COMMIT", 16), 0);
+    r.pop();
+
+    // Stale abort() token across init() reinitialisation.
+    auto stale_abort_init = r.reserve(16);
+    ASSERT_TRUE(stale_abort_init);
+    ASSERT_EQ(r.init(a.bytes, 128), status::ok);
+    auto fresh2 = r.reserve(16);
+    ASSERT_TRUE(fresh2);
+    EXPECT_GT(fresh2.gen, stale_abort_init.gen);
+    std::memcpy(fresh2.data, "POST_INIT_ABORT!", 16);
+    EXPECT_EQ(r.abort(stale_abort_init), status::no_space);
+    EXPECT_FALSE(stale_abort_init);
+    EXPECT_EQ(r.stats().aborted, 0U);
+    ASSERT_EQ(r.commit(fresh2), status::ok);
+    v = r.peek();
+    ASSERT_NE(v.data, nullptr);
+    EXPECT_EQ(std::memcmp(v.data, "POST_INIT_ABORT!", 16), 0);
+    r.pop();
+
+    // Stale abort() token across recover_all().
+    auto stale_abort_rec = r.reserve(16);
+    ASSERT_TRUE(stale_abort_rec);
+    r.recover_all();
+    auto fresh3 = r.reserve(16);
+    ASSERT_TRUE(fresh3);
+    ASSERT_EQ(fresh3.offset, 0U);
+    EXPECT_GT(fresh3.gen, stale_abort_rec.gen);
+    std::memcpy(fresh3.data, "POST_RECOVER_ALL", 16);
+    EXPECT_EQ(r.abort(stale_abort_rec), status::no_space);
+    EXPECT_FALSE(stale_abort_rec);
+    EXPECT_EQ(r.stats().aborted, 0U);
+    ASSERT_EQ(r.commit(fresh3), status::ok);
+    v = r.peek();
+    ASSERT_NE(v.data, nullptr);
+    EXPECT_EQ(std::memcmp(v.data, "POST_RECOVER_ALL", 16), 0);
+    r.pop();
+    EXPECT_TRUE(r.empty());
+}
+
+TEST(Ring, FortyBitGenerationRolloverSkipsZeroAndRoundTripsHeader)
+{
+    using namespace clio::buffer::detail;
+
+    // 40-bit rollover: 0xFFFFFFFFFF -> 1 (never 0).
+    std::atomic<std::uint64_t> counter{k_gen_mask - 1ULL};
+    EXPECT_EQ(next_generation(counter), k_gen_mask - 1ULL);
+    EXPECT_EQ(next_generation(counter), k_gen_mask);
+    EXPECT_EQ(next_generation(counter), 1ULL);
+    EXPECT_EQ(next_generation(counter), 2ULL);
+
+    // 64-bit counter wraparound also skips 0 cleanly.
+    std::atomic<std::uint64_t> counter64{0xFFFFFFFFFFFFFFFFULL};
+    EXPECT_EQ(next_generation(counter64), k_gen_mask);
+    EXPECT_EQ(next_generation(counter64), 1ULL);
+    EXPECT_EQ(next_generation(counter64), 2ULL);
+
+    // Verify 64-bit header packing round-trips at max 40-bit generation and max payload length.
+    const std::uint64_t hdr = make_header(k_reserved, k_max_len, k_gen_mask, false);
+    EXPECT_EQ(header_state(hdr), k_reserved);
+    EXPECT_FALSE(header_is_pad(hdr));
+    EXPECT_EQ(header_len(hdr), k_max_len);
+    EXPECT_EQ(header_gen(hdr), k_gen_mask);
+
+    const std::uint64_t pad_hdr = make_header(k_committed, k_max_len, 0ULL, true);
+    EXPECT_EQ(header_state(pad_hdr), k_committed);
+    EXPECT_TRUE(header_is_pad(pad_hdr));
+    EXPECT_EQ(header_len(pad_hdr), k_max_len);
+    EXPECT_EQ(header_gen(pad_hdr), 0ULL);
 }

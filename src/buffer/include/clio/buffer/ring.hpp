@@ -20,16 +20,14 @@
 //   the critical section so a preempted single-core/RTOS/ISR producer can never leave a k_empty
 //   window.
 //
-// Memory layout: every non-pad slot starts at a 4-byte aligned offset with an 8-byte header:
-//   word 0 (meta, 32-bit atomic):
-//     bits 0..1 state (0 empty, 1 reserved, 2 committed, 3 discarded),
-//     bit 2 padding,
-//     bits 3..10 low 8 bits of monotonic generation,
-//     bits 11..31 payload length (up to k_max_len).
-//   word 1 (gen, 32-bit atomic):
-//     full 32-bit monotonic non-zero reservation generation for ABA protection.
-// Pad slots occupy 4..need-4 bytes at the end of the ring and store only word 0 (k_committed |
-// k_pad | ((pad - 4) << k_len_shift)).
+// Memory layout: every slot (including pad slots) starts at an 8-byte aligned offset with a
+// single 64-bit atomic header word:
+//   bits 0..1   state (0 empty, 1 reserved, 2 committed, 3 discarded),
+//   bit  2      padding,
+//   bits 3..23  payload length (up to k_max_len; for pad slots, pad - 8),
+//   bits 24..63 40-bit monotonic non-zero reservation generation (0 for pad slots).
+// Both commit() and abort() validate the state, length, and full 40-bit generation and transition
+// the state in a single 64-bit atomic compare_exchange_strong (no TOCTOU window).
 // Released space is zeroed by the consumer so a header that has not yet been written reads as
 // empty.
 
@@ -65,28 +63,61 @@ struct ring_config
 namespace detail
 {
 inline constexpr std::uint32_t k_header_size = 8U;
-inline constexpr std::uint32_t k_state_mask = 0x3U;
-inline constexpr std::uint32_t k_empty = 0U;
-inline constexpr std::uint32_t k_reserved = 1U;
-inline constexpr std::uint32_t k_committed = 2U;
-inline constexpr std::uint32_t k_discarded = 3U;
-inline constexpr std::uint32_t k_pad = 1U << 2U;
-inline constexpr std::uint32_t k_gen_shift = 3U;
-inline constexpr std::uint32_t k_gen_mask = 0xFFU;
-inline constexpr std::uint32_t k_len_shift = 11U;
-// Leaves headroom so pad - 4 always fits in 21 bits even for maximum-size payloads.
+inline constexpr std::uint64_t k_state_mask = 0x3ULL;
+inline constexpr std::uint64_t k_empty = 0ULL;
+inline constexpr std::uint64_t k_reserved = 1ULL;
+inline constexpr std::uint64_t k_committed = 2ULL;
+inline constexpr std::uint64_t k_discarded = 3ULL;
+inline constexpr std::uint64_t k_pad = 1ULL << 2U;
+inline constexpr std::uint32_t k_len_shift = 3U;
+inline constexpr std::uint64_t k_len_mask = (1ULL << 21U) - 1ULL;
+inline constexpr std::uint32_t k_gen_shift = 24U;
+inline constexpr std::uint64_t k_gen_mask = (1ULL << 40U) - 1ULL;
+// Leaves headroom so pad - 8 always fits in 21 bits even for maximum-size payloads.
 inline constexpr std::uint32_t k_max_len = (1U << 21U) - 16U;
 inline constexpr std::uint32_t k_max_cas_attempts = 256U;
 
-[[nodiscard]] constexpr std::uint32_t align4(std::uint32_t v) noexcept
+[[nodiscard]] constexpr std::uint32_t align8(std::uint32_t v) noexcept
 {
-    return (v + 3U) & ~3U;
+    return (v + 7U) & ~7U;
 }
 
-[[nodiscard]] constexpr std::uint32_t make_meta(std::uint32_t state, std::uint32_t gen,
-                                                std::uint32_t len) noexcept
+[[nodiscard]] constexpr std::uint64_t make_header(std::uint64_t state, std::uint32_t len,
+                                                  std::uint64_t gen, bool pad = false) noexcept
 {
-    return (state & k_state_mask) | ((gen & k_gen_mask) << k_gen_shift) | (len << k_len_shift);
+    return (state & k_state_mask) | (pad ? k_pad : 0ULL) |
+           ((static_cast<std::uint64_t>(len) & k_len_mask) << k_len_shift) |
+           ((gen & k_gen_mask) << k_gen_shift);
+}
+
+[[nodiscard]] constexpr std::uint64_t header_state(std::uint64_t hdr) noexcept
+{
+    return hdr & k_state_mask;
+}
+
+[[nodiscard]] constexpr bool header_is_pad(std::uint64_t hdr) noexcept
+{
+    return (hdr & k_pad) != 0ULL;
+}
+
+[[nodiscard]] constexpr std::uint32_t header_len(std::uint64_t hdr) noexcept
+{
+    return static_cast<std::uint32_t>((hdr >> k_len_shift) & k_len_mask);
+}
+
+[[nodiscard]] constexpr std::uint64_t header_gen(std::uint64_t hdr) noexcept
+{
+    return (hdr >> k_gen_shift) & k_gen_mask;
+}
+
+[[nodiscard]] inline std::uint64_t next_generation(std::atomic<std::uint64_t>& counter) noexcept
+{
+    std::uint64_t g = counter.fetch_add(1ULL, std::memory_order_relaxed) & k_gen_mask;
+    if (g == 0ULL)
+    {
+        g = counter.fetch_add(1ULL, std::memory_order_relaxed) & k_gen_mask;
+    }
+    return g;
 }
 } // namespace detail
 
@@ -114,10 +145,10 @@ struct lock_free_sync
         return false;
     }
 
-    static bool cas_state(std::uint32_t& word, std::uint32_t expected,
-                          std::uint32_t desired) noexcept
+    static bool cas_state(std::uint64_t& word, std::uint64_t expected,
+                          std::uint64_t desired) noexcept
     {
-        std::atomic_ref<std::uint32_t> ref(word);
+        std::atomic_ref<std::uint64_t> ref(word);
         return ref.compare_exchange_strong(expected, desired, std::memory_order_acq_rel,
                                            std::memory_order_acquire);
     }
@@ -131,8 +162,8 @@ struct reservation
 {
     std::uint8_t* data = nullptr;
     std::uint32_t size = 0;
-    std::uint32_t offset = 0; // header offset inside the ring
-    std::uint32_t gen = 0;    // 32-bit monotonic generation tag
+    std::uint32_t offset = 0; // 8-byte aligned header offset inside the ring
+    std::uint64_t gen = 0;    // 40-bit monotonic non-zero generation tag
     const mpsc_ring* owner = nullptr;
 
     reservation() noexcept = default;
@@ -149,19 +180,8 @@ struct reservation
         other.reset();
     }
 
-    reservation& operator=(reservation&& other) noexcept
-    {
-        if (this != &other)
-        {
-            data = other.data;
-            size = other.size;
-            offset = other.offset;
-            gen = other.gen;
-            owner = other.owner;
-            other.reset();
-        }
-        return *this;
-    }
+    // Deleted so a live reservation can never be overwritten and silently abandoned.
+    reservation& operator=(reservation&&) = delete;
 
     [[nodiscard]] explicit operator bool() const noexcept
     {
@@ -172,7 +192,7 @@ private:
     friend class mpsc_ring;
 
     reservation(const mpsc_ring* o, std::uint8_t* d, std::uint32_t s, std::uint32_t off,
-                std::uint32_t g) noexcept
+                std::uint64_t g) noexcept
         : data(d)
         , size(s)
         , offset(off)
@@ -204,15 +224,17 @@ public:
     mpsc_ring(const mpsc_ring&) = delete;
     mpsc_ring& operator=(const mpsc_ring&) = delete;
 
-    // `memory` must be 4-byte aligned; `capacity` a power of two between 64 and 2^30.
+    // `memory` must be 8-byte aligned; `capacity` a power of two between 64 and 2^30.
     // The ring zeroes the memory. priority_reserve bytes are kept for high-priority records.
+    // Note: m_gen is intentionally preserved across reinitialisation so stale reservations from
+    // before init() can never match post-reinit slots.
     [[nodiscard]] status init(void* memory, std::uint32_t capacity,
                               std::uint32_t priority_reserve = 0,
                               const critical_section* cs = nullptr) noexcept
     {
         if (memory == nullptr || capacity < 64U || capacity > (1U << 30U) ||
             (capacity & (capacity - 1U)) != 0 ||
-            (reinterpret_cast<std::uintptr_t>(memory) & 3U) != 0 || priority_reserve >= capacity)
+            (reinterpret_cast<std::uintptr_t>(memory) & 7U) != 0 || priority_reserve >= capacity)
         {
             return status::invalid_argument;
         }
@@ -228,7 +250,6 @@ public:
         std::memset(m_mem, 0, capacity);
         m_head.store(0, std::memory_order_relaxed);
         m_tail.store(0, std::memory_order_release);
-        m_gen.store(1U, std::memory_order_relaxed);
         m_consumer_tail = 0;
         m_corrupt = false;
         m_committed.store(0, std::memory_order_relaxed);
@@ -272,7 +293,7 @@ public:
             saturating_increment(m_dropped_too_large);
             return {};
         }
-        const std::uint32_t need = detail::align4(detail::k_header_size + len);
+        const std::uint32_t need = detail::align8(detail::k_header_size + len);
         const std::uint32_t limit = high_priority ? m_cap : m_cap - m_priority_reserve;
         std::uint32_t pad = 0;
         std::uint32_t pos = 0;
@@ -307,15 +328,14 @@ public:
         }
         if (pad != 0)
         {
-            store_meta(pos & m_mask,
-                       detail::k_committed | detail::k_pad | ((pad - 4U) << detail::k_len_shift));
+            store_header(
+                pos & m_mask,
+                detail::make_header(detail::k_committed, pad - detail::k_header_size, 0ULL, true));
         }
         const std::uint32_t slot_pos = pos + pad;
         const std::uint32_t off = slot_pos & m_mask;
-        const std::uint32_t gen = next_gen();
-        gen_ref(off).store(gen, std::memory_order_relaxed);
-        meta_ref(off).store(detail::make_meta(detail::k_reserved, gen, len),
-                            std::memory_order_release);
+        const std::uint64_t gen = next_gen();
+        store_header(off, detail::make_header(detail::k_reserved, len, gen));
         if (m_cs != nullptr)
         {
             m_cs->exit(m_cs->ctx, cs_state);
@@ -327,8 +347,8 @@ public:
     // Publishes the record and consumes the reservation token.
     // Returns status::invalid_argument if `r` is empty/already consumed or belongs to a different
     // ring (leaving a foreign reservation intact). Returns status::no_space if the reservation was
-    // discarded by recover_stalled() / recover_all(); the payload is then lost and counted as
-    // abandoned.
+    // discarded by recover_stalled() / recover_all() or invalidated by init(); the payload is then
+    // lost and counted as abandoned.
     status commit(reservation& r) noexcept
     {
         if (m_mem == nullptr || !r || r.owner != this)
@@ -337,20 +357,16 @@ public:
         }
         const std::uint32_t off = r.offset;
         const std::uint32_t size = r.size;
-        const std::uint32_t gen = r.gen;
+        const std::uint64_t gen = r.gen;
         r.reset();
-        if (off + detail::k_header_size > m_cap || size == 0U || size > detail::k_max_len ||
-            gen == 0U)
+        if ((off & 7U) != 0U || off + detail::k_header_size > m_cap || size == 0U ||
+            size > detail::k_max_len || gen == 0U || gen > detail::k_gen_mask)
         {
             return status::invalid_argument;
         }
-        if (gen_ref(off).load(std::memory_order_acquire) != gen)
-        {
-            return status::no_space;
-        }
-        std::uint32_t& word = meta_word(off);
-        const std::uint32_t reserved = detail::make_meta(detail::k_reserved, gen, size);
-        const std::uint32_t committed = detail::make_meta(detail::k_committed, gen, size);
+        std::uint64_t& word = header_word(off);
+        const std::uint64_t reserved = detail::make_header(detail::k_reserved, size, gen);
+        const std::uint64_t committed = detail::make_header(detail::k_committed, size, gen);
         if (lock_free_sync::cas_state(word, reserved, committed))
         {
             saturating_increment(m_committed);
@@ -362,7 +378,7 @@ public:
     // Discards an uncommitted reservation and consumes the reservation token.
     // Returns status::invalid_argument if `r` is empty/already consumed or belongs to a different
     // ring (leaving a foreign reservation intact). Returns status::no_space if the reservation was
-    // already recovered by recover_stalled() / recover_all().
+    // already recovered by recover_stalled() / recover_all() or invalidated by init().
     status abort(reservation& r) noexcept
     {
         if (m_mem == nullptr || !r || r.owner != this)
@@ -371,20 +387,16 @@ public:
         }
         const std::uint32_t off = r.offset;
         const std::uint32_t size = r.size;
-        const std::uint32_t gen = r.gen;
+        const std::uint64_t gen = r.gen;
         r.reset();
-        if (off + detail::k_header_size > m_cap || size == 0U || size > detail::k_max_len ||
-            gen == 0U)
+        if ((off & 7U) != 0U || off + detail::k_header_size > m_cap || size == 0U ||
+            size > detail::k_max_len || gen == 0U || gen > detail::k_gen_mask)
         {
             return status::invalid_argument;
         }
-        if (gen_ref(off).load(std::memory_order_acquire) != gen)
-        {
-            return status::no_space;
-        }
-        std::uint32_t& word = meta_word(off);
-        const std::uint32_t reserved = detail::make_meta(detail::k_reserved, gen, size);
-        const std::uint32_t discarded = detail::make_meta(detail::k_discarded, gen, size);
+        std::uint64_t& word = header_word(off);
+        const std::uint64_t reserved = detail::make_header(detail::k_reserved, size, gen);
+        const std::uint64_t discarded = detail::make_header(detail::k_discarded, size, gen);
         if (lock_free_sync::cas_state(word, reserved, discarded))
         {
             saturating_increment(m_aborted);
@@ -417,16 +429,15 @@ public:
         while (m_consumer_tail != h)
         {
             const std::uint32_t off = m_consumer_tail & m_mask;
-            const std::uint32_t hdr = meta_ref(off).load(std::memory_order_acquire);
-            const std::uint32_t state = hdr & detail::k_state_mask;
-            const std::uint32_t len = hdr >> detail::k_len_shift;
+            const std::uint64_t hdr = header_ref(off).load(std::memory_order_acquire);
+            const std::uint64_t state = detail::header_state(hdr);
+            const std::uint32_t len = detail::header_len(hdr);
             if (state == detail::k_empty || state == detail::k_reserved)
             {
                 return {};
             }
-            const bool is_pad = (hdr & detail::k_pad) != 0U;
-            const std::uint32_t slot =
-                is_pad ? detail::align4(4U + len) : detail::align4(detail::k_header_size + len);
+            const bool is_pad = detail::header_is_pad(hdr);
+            const std::uint32_t slot = detail::align8(detail::k_header_size + len);
             if (off + slot > m_cap || slot > h - m_consumer_tail)
             {
                 // Header inconsistent with the ring geometry: memory was overwritten by
@@ -457,13 +468,13 @@ public:
             return;
         }
         const std::uint32_t off = m_consumer_tail & m_mask;
-        const std::uint32_t hdr = meta_ref(off).load(std::memory_order_acquire);
-        if ((hdr & detail::k_state_mask) != detail::k_committed || (hdr & detail::k_pad) != 0U)
+        const std::uint64_t hdr = header_ref(off).load(std::memory_order_acquire);
+        if (detail::header_state(hdr) != detail::k_committed || detail::header_is_pad(hdr))
         {
             return;
         }
-        const std::uint32_t len = hdr >> detail::k_len_shift;
-        const std::uint32_t slot = detail::align4(detail::k_header_size + len);
+        const std::uint32_t len = detail::header_len(hdr);
+        const std::uint32_t slot = detail::align8(detail::k_header_size + len);
         if (off + slot > m_cap || slot > h - m_consumer_tail)
         {
             m_corrupt = true;
@@ -494,21 +505,21 @@ public:
             return false;
         }
         const std::uint32_t off = m_consumer_tail & m_mask;
-        std::uint32_t& word = meta_word(off);
-        std::atomic_ref<std::uint32_t> ref(word);
-        std::uint32_t hdr = ref.load(std::memory_order_acquire);
-        if ((hdr & detail::k_state_mask) != detail::k_reserved || (hdr & detail::k_pad) != 0U)
+        std::uint64_t& word = header_word(off);
+        std::atomic_ref<std::uint64_t> ref(word);
+        std::uint64_t hdr = ref.load(std::memory_order_acquire);
+        if (detail::header_state(hdr) != detail::k_reserved || detail::header_is_pad(hdr))
         {
             return false;
         }
-        const std::uint32_t len = hdr >> detail::k_len_shift;
-        const std::uint32_t slot = detail::align4(detail::k_header_size + len);
+        const std::uint32_t len = detail::header_len(hdr);
+        const std::uint32_t slot = detail::align8(detail::k_header_size + len);
         if (off + slot > m_cap || slot > h - m_consumer_tail)
         {
             m_corrupt = true;
             return false;
         }
-        const std::uint32_t discarded = (hdr & ~detail::k_state_mask) | detail::k_discarded;
+        const std::uint64_t discarded = (hdr & ~detail::k_state_mask) | detail::k_discarded;
         if (ref.compare_exchange_strong(hdr, discarded, std::memory_order_acq_rel))
         {
             saturating_increment(m_abandoned);
@@ -570,42 +581,29 @@ public:
     }
 
 private:
-    std::uint32_t next_gen() noexcept
+    std::uint64_t next_gen() noexcept
     {
-        std::uint32_t g = m_gen.fetch_add(1U, std::memory_order_relaxed);
-        if (g == 0U)
-        {
-            g = m_gen.fetch_add(1U, std::memory_order_relaxed);
-        }
-        return g;
+        return detail::next_generation(m_gen);
     }
-    std::atomic_ref<std::uint32_t> meta_ref(std::uint32_t off) noexcept
+    std::atomic_ref<std::uint64_t> header_ref(std::uint32_t off) noexcept
     {
-        return std::atomic_ref<std::uint32_t>(meta_word(off));
+        return std::atomic_ref<std::uint64_t>(header_word(off));
     }
-    std::uint32_t& meta_word(std::uint32_t off) noexcept
+    std::uint64_t& header_word(std::uint32_t off) noexcept
     {
-        return *reinterpret_cast<std::uint32_t*>(m_mem + off);
+        return *reinterpret_cast<std::uint64_t*>(m_mem + off);
     }
-    std::atomic_ref<std::uint32_t> gen_ref(std::uint32_t off) noexcept
+    void store_header(std::uint32_t off, std::uint64_t v) noexcept
     {
-        return std::atomic_ref<std::uint32_t>(*reinterpret_cast<std::uint32_t*>(m_mem + off + 4U));
-    }
-    void store_meta(std::uint32_t off, std::uint32_t v) noexcept
-    {
-        meta_ref(off).store(v, std::memory_order_release);
+        header_ref(off).store(v, std::memory_order_release);
     }
     void release_slot(std::uint32_t off, std::uint32_t slot, bool is_pad) noexcept
     {
-        if (!is_pad)
+        if (!is_pad && slot > detail::k_header_size)
         {
-            if (slot > detail::k_header_size)
-            {
-                std::memset(m_mem + off + detail::k_header_size, 0, slot - detail::k_header_size);
-            }
-            gen_ref(off).store(0U, std::memory_order_relaxed);
+            std::memset(m_mem + off + detail::k_header_size, 0, slot - detail::k_header_size);
         }
-        meta_ref(off).store(0U, std::memory_order_relaxed);
+        header_ref(off).store(0ULL, std::memory_order_relaxed);
         m_consumer_tail += slot;
         m_tail.store(m_consumer_tail, std::memory_order_release);
     }
@@ -630,7 +628,7 @@ private:
     const critical_section* m_cs = nullptr;
     std::atomic<std::uint32_t> m_head{0};
     std::atomic<std::uint32_t> m_tail{0};
-    std::atomic<std::uint32_t> m_gen{1};
+    std::atomic<std::uint64_t> m_gen{1};
     std::uint32_t m_consumer_tail = 0;
     bool m_corrupt = false;
     std::atomic<std::uint32_t> m_committed{0};

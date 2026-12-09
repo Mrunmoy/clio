@@ -90,7 +90,7 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
 {
     trace_guard guard;
 
-    alignas(4) std::array<std::uint8_t, 32768> mem{};
+    alignas(8) std::array<std::uint8_t, 32768> mem{};
     clio::buffer::mpsc_ring ring;
     ASSERT_EQ(ring.init(mem.data(), static_cast<std::uint32_t>(mem.size()), 4096U),
               clio::status::ok);
@@ -282,7 +282,7 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
 
 TEST(RtosConcurrency, ProducerPreemptionMidReservationDoesNotSpinOrExposeUncommitted)
 {
-    alignas(4) std::array<std::uint8_t, 2048> mem{};
+    alignas(8) std::array<std::uint8_t, 2048> mem{};
     clio::buffer::mpsc_ring ring;
     ASSERT_EQ(ring.init(mem.data(), static_cast<std::uint32_t>(mem.size()), 256U),
               clio::status::ok);
@@ -350,7 +350,7 @@ TEST(RtosConcurrency, ProducerPreemptionMidReservationDoesNotSpinOrExposeUncommi
 
 TEST(RtosConcurrency, StalledConsumerDropsCleanlyAndPreservesPriorityReserve)
 {
-    alignas(4) std::array<std::uint8_t, 512> mem{};
+    alignas(8) std::array<std::uint8_t, 512> mem{};
     clio::buffer::mpsc_ring ring;
     ASSERT_EQ(ring.init(mem.data(), static_cast<std::uint32_t>(mem.size()), 128U),
               clio::status::ok);
@@ -407,7 +407,7 @@ TEST(RtosConcurrency, StalledConsumerDropsCleanlyAndPreservesPriorityReserve)
 
 TEST(RtosConcurrency, StalledProducerRecoveryUnblocksConsumer)
 {
-    alignas(4) std::array<std::uint8_t, 1024> mem{};
+    alignas(8) std::array<std::uint8_t, 1024> mem{};
     clio::buffer::mpsc_ring ring;
     ASSERT_EQ(ring.init(mem.data(), static_cast<std::uint32_t>(mem.size())), clio::status::ok);
 

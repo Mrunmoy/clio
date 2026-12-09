@@ -5,7 +5,7 @@ The ring between call sites and sinks is `clio::buffer::mpsc_ring`
 
 ## Model
 
-- **Memory**: caller-owned, 4-byte aligned, power-of-two capacity from 64 bytes to 1 GiB.
+- **Memory**: caller-owned, 8-byte aligned, power-of-two capacity from 64 bytes to 1 GiB.
   `init()` zeroes it. Place it wherever suits the system (DTCM, uncached SRAM, a noinit
   section).
 - **Producers**: any number of threads, tasks, interrupt handlers or cores. Each record is
@@ -18,20 +18,28 @@ The ring between call sites and sinks is `clio::buffer::mpsc_ring`
 - A record is visible to the consumer only after `commit()`. Reserved, partially written and
   aborted records are never delivered.
 - Records are delivered in reservation order.
-- **Reservation lifetime and ownership.** `reservation` is **move-only** (copy construction and
-  copy assignment are deleted; moving zeroes the source handle) and bound to its owning
-  `mpsc_ring` (`reservation::owner`). Both `commit(reservation&)` and `abort(reservation&)`
-  **consume** the reservation token, clearing it so it cannot be committed or aborted twice.
+- **Reservation lifetime and ownership.** `reservation` is **move-constructible only** (copy
+  construction, copy assignment, and move assignment are deleted; move construction zeroes the
+  source handle) and bound to its owning `mpsc_ring` (`reservation::owner`). Deleting move
+  assignment ensures a live reservation can never be overwritten and silently abandoned. Both
+  `commit(reservation&)` and `abort(reservation&)` **consume** the reservation token, clearing it
+  so it cannot be committed or aborted twice.
   - Passing an empty, moved-from, or already-consumed reservation returns
     `status::invalid_argument`.
   - Cross-ring misuse (`ring_b.commit(r_from_a)` or `ring_b.abort(r_from_a)`) is rejected with
     `status::invalid_argument` without modifying `ring_b` or consuming `r_from_a`.
-  - Every non-pad slot carries an 8-byte header (`uint32_t meta`, `uint32_t gen`) with a
-    **32-bit monotonic non-zero generation** (`gen`, plus its low 8 bits in `meta`). Even if an
-    unconsumed reservation survives `recover_stalled()` or `recover_all()` across 32, 127, 256,
-    or millions of ring wraps (up to $2^{32} - 1$ reservations), a late `commit()` or `abort()`
-    is deterministically rejected with `status::no_space` without touching any newer slot at the
-    same offset. `recover_all()` intentionally preserves the monotonic generation counter.
+  - Every slot (including pad slots) starts at an 8-byte aligned offset with a **single 64-bit
+    atomic header word** packing `{state(2) | pad(1) | len(21) | gen(40)}` — a **40-bit monotonic
+    non-zero generation** ($2^{40} - 1 \approx 1.099 \times 10^{12}$ unique generations). Both
+    `commit()` and `abort()` validate the state, payload length, and full 40-bit generation and
+    transition the state in **one single 64-bit atomic `compare_exchange_strong`**, eliminating
+    any TOCTOU gap between generation validation and state transition.
+  - **Rollover and reinitialisation.** The 40-bit generation counter skips `0` on rollover
+    (`0xFFFFFFFFFF -> 1`, never `0`). Both `init()` (reinitialisation) and `recover_all()`
+    intentionally preserve the monotonic generation counter so stale tokens retained from before
+    `recover_stalled()`, `recover_all()`, or `init()` — even across 256-generation low-byte
+    collisions or millions of ring wraps — are deterministically rejected with `status::no_space`
+    without touching any newer slot at the same offset.
 - **Producer progress: lock-free vs wait-free vs bounded-retry.** `reserve()`, `commit()`, and
   `abort()` never block on locks and never allocate.
   - With `ring_config::cs == nullptr` (lock-free multi-core mode), `reserve()` is
@@ -83,9 +91,9 @@ them. The soak runner (tools/soak) checks `attempted == emitted + dropped` and
 
 Rough rule: capacity ≥ (peak record rate × record size × longest drain gap) + priority reserve.
 Records are the 16-byte header, optional fields (timestamp 9, context 4, core 1 bytes), and
-arguments (1 tag byte + 1-10 bytes per integer, length + bytes for strings), plus an 8-byte slot
-header (`meta` + 32-bit `gen`), rounded up to 4 bytes. `ring_stats::high_water` reports the peak
-use; size from measurements, not guesses.
+arguments (1 tag byte + 1-10 bytes per integer, length + bytes for strings), plus an 8-byte
+atomic slot header (`{state(2) | pad(1) | len(21) | gen(40)}`), rounded up to 8 bytes.
+`ring_stats::high_water` reports the peak use; size from measurements, not guesses.
 
 ## Other buffers
 
