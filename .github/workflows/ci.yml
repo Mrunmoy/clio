@@ -97,17 +97,23 @@ jobs:
         run: ./tools/build.sh emulate
 
   host-tools:
-    name: Host tools (Python)
+    name: Host tools (Python & interop)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Install babeltrace2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends babeltrace2
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install
-        run: pip install -e "host[test]"
-      - name: Test
-        run: python -m pytest -q host/tests
+      - name: Install host tools and optional interop dependencies
+        run: pip install -e "host[test]" perfetto opentelemetry-proto build
+      - name: Test host tools and verify wheel/sdist build
+        run: |
+          python -m pytest -rs host/tests
+          python -m build host --outdir build/host-dist
 
   fuzz-smoke:
     name: libFuzzer smoke

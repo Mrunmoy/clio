@@ -52,6 +52,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           WORKFLOW_EVENT: ${{ github.event.workflow_run.event }}
+          WORKFLOW_BRANCH: ${{ github.event.workflow_run.head_branch }}
           WORKFLOW_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
@@ -65,35 +66,36 @@ jobs:
             fi
             TARGET_SHA="${GITHUB_SHA}"
           else
-            if [[ "${WORKFLOW_CONCLUSION}" != "success" || "${WORKFLOW_EVENT}" != "push" ]]; then
+            if [[ "${WORKFLOW_CONCLUSION}" != "success" || "${WORKFLOW_EVENT}" != "push" || "${WORKFLOW_BRANCH}" != "main" ]]; then
               echo "should_release=false" >> "${GITHUB_OUTPUT}"
-              echo "Skipping release (CI conclusion=${WORKFLOW_CONCLUSION}, event=${WORKFLOW_EVENT})."
+              echo "Skipping release (CI conclusion=${WORKFLOW_CONCLUSION}, event=${WORKFLOW_EVENT}, branch=${WORKFLOW_BRANCH})."
               exit 0
             fi
             TARGET_SHA="${WORKFLOW_SHA}"
             MERGED_MAIN_PRS="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TARGET_SHA}/pulls" \
-              --jq '[.[] | select(.merged_at != null and .base.ref == "main")] | length')"
-            echo "Merged PRs targeting main for ${TARGET_SHA}: ${MERGED_MAIN_PRS}"
+              --jq "[.[] | select(.merged_at != null and .base.ref == \"main\" and .merge_commit_sha == \"${TARGET_SHA}\")] | length")"
+            echo "Merged PRs targeting main with merge_commit_sha == ${TARGET_SHA}: ${MERGED_MAIN_PRS}"
             if [[ "${MERGED_MAIN_PRS}" -lt 1 ]]; then
               echo "should_release=false" >> "${GITHUB_OUTPUT}"
-              echo "Skipping automatic release: commit ${TARGET_SHA} has no merged PR targeting main."
+              echo "Skipping automatic release: commit ${TARGET_SHA} is not the merge commit of a merged PR targeting main."
               exit 0
             fi
           fi
 
           # Mandatory CI gate for BOTH workflow_run and workflow_dispatch:
-          # verify ci.yml has a completed + success run for the exact TARGET_SHA.
+          # verify ci.yml completed with conclusion == success from a main-branch push
+          # for the exact selected TARGET_SHA.
           CI_SUCCESS_COUNT="$(gh api \
-            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&status=completed&per_page=20" \
-            --jq "[.workflow_runs[] | select(.head_sha == \"${TARGET_SHA}\" and .status == \"completed\" and .conclusion == \"success\")] | length")"
-          echo "Completed successful ci.yml runs for ${TARGET_SHA}: ${CI_SUCCESS_COUNT}"
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&branch=main&event=push&status=completed&per_page=20" \
+            --jq "[.workflow_runs[] | select(.head_sha == \"${TARGET_SHA}\" and .head_branch == \"main\" and .event == \"push\" and .status == \"completed\" and .conclusion == \"success\")] | length")"
+          echo "Completed successful main-branch push ci.yml runs for ${TARGET_SHA}: ${CI_SUCCESS_COUNT}"
           if [[ "${CI_SUCCESS_COUNT}" -lt 1 ]]; then
             echo "should_release=false" >> "${GITHUB_OUTPUT}"
             if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
-              echo "Error: refusing manual release for ${TARGET_SHA}; no completed successful ci.yml run found for this exact commit." >&2
+              echo "Error: refusing manual release for ${TARGET_SHA}; no completed successful main-branch push ci.yml run found for this exact commit." >&2
               exit 1
             fi
-            echo "Skipping release: no completed successful ci.yml run found for ${TARGET_SHA}."
+            echo "Skipping release: no completed successful main-branch push ci.yml run found for ${TARGET_SHA}."
             exit 0
           fi
 

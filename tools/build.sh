@@ -206,7 +206,13 @@ cmd_arm() {
 
 cmd_arm64() {
     echo "=== [build] Linux aarch64 (qemu-aarch64) ==="
-    ensure_tools cmake ninja ctest aarch64-linux-gnu-g++ qemu-aarch64
+    if command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; then
+        ensure_tools cmake ninja ctest aarch64-linux-gnu-g++ qemu-aarch64
+    elif command -v aarch64-unknown-linux-gnu-g++ >/dev/null 2>&1; then
+        ensure_tools cmake ninja ctest aarch64-unknown-linux-gnu-g++ qemu-aarch64
+    else
+        ensure_tools cmake ninja ctest aarch64-linux-gnu-g++ qemu-aarch64
+    fi
     env -u CC -u CXX -u AR -u NM -u SIZE -u OBJCOPY -u OBJDUMP \
         cmake --preset aarch64-linux
     cmake --build --preset aarch64-linux -j "${JOBS}"

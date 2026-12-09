@@ -249,6 +249,7 @@ enum class workload_kind
     mixed_priority,
     stalled_consumer,
     multi_subsystem,
+    mixed_endurance,
 };
 
 bool parse_workload(const char* name, workload_kind& out) noexcept
@@ -283,6 +284,11 @@ bool parse_workload(const char* name, workload_kind& out) noexcept
         out = workload_kind::multi_subsystem;
         return true;
     }
+    if (!std::strcmp(name, "mixed-endurance"))
+    {
+        out = workload_kind::mixed_endurance;
+        return true;
+    }
     return false;
 }
 
@@ -296,6 +302,7 @@ const char* workload_name(workload_kind w) noexcept
         case workload_kind::mixed_priority: return "mixed-priority";
         case workload_kind::stalled_consumer: return "stalled-consumer";
         case workload_kind::multi_subsystem: return "multi-subsystem";
+        case workload_kind::mixed_endurance: return "mixed-endurance";
     }
     return "unknown";
 }
@@ -1771,6 +1778,495 @@ int run_multi_subsystem(std::uint64_t ops, double seconds, unsigned producers,
     return f ? 1 : 0;
 }
 
+std::uint64_t read_rss_kib() noexcept
+{
+    std::FILE* f = std::fopen("/proc/self/statm", "r");
+    if (f == nullptr)
+    {
+        return 0;
+    }
+    unsigned long long size_pages = 0;
+    unsigned long long rss_pages = 0;
+    const int n = std::fscanf(f, "%llu %llu", &size_pages, &rss_pages);
+    std::fclose(f);
+    if (n != 2)
+    {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(rss_pages) * 4U;
+}
+
+int run_mixed_endurance(std::uint64_t ops, double seconds, unsigned producers,
+                        std::uint32_t ring_bytes)
+{
+    if (producers < 2U)
+    {
+        producers = 2U;
+    }
+    const std::uint32_t prio_reserve = std::max<std::uint32_t>(512U, ring_bytes / 4U);
+    std::vector<std::uint8_t> mem(ring_bytes);
+    clio::buffer::mpsc_ring ring;
+    if (!clio::ok(ring.init(mem.data(), ring_bytes, prio_reserve)))
+    {
+        std::fprintf(stderr, "ring.init failed (ring=%u must be power of two >= 64)\n", ring_bytes);
+        return 2;
+    }
+
+    clio::log::logger lg;
+    if (!clio::ok(lg.init(ring)))
+    {
+        std::fprintf(stderr, "logger.init failed\n");
+        return 2;
+    }
+    lg.set_priority_level(clio::level::error);
+    clio::log::install(&lg);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const double target_seconds = seconds > 0 ? seconds : 15.0;
+
+    std::atomic<bool> stop_consumer{false};
+    std::atomic<bool> stall_consumer{false};
+    std::atomic<std::uint64_t> drain_req{0};
+    std::atomic<std::uint64_t> drain_ack{0};
+    std::atomic<std::uint64_t> high_delivered{0};
+    std::atomic<std::uint64_t> low_delivered{0};
+    constexpr std::uint8_t k_err_lvl = static_cast<std::uint8_t>(clio::level::error);
+
+    std::thread consumer(
+        [&]
+        {
+            while (!stop_consumer.load(std::memory_order_acquire))
+            {
+                if (stall_consumer.load(std::memory_order_acquire))
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    continue;
+                }
+                bool did_work = false;
+                for (auto v = ring.peek(); v.data != nullptr; v = ring.peek())
+                {
+                    did_work = true;
+                    clio::wire::parsed_record r{};
+                    if (clio::wire::parse_record({v.data, v.size}, r) == clio::status::ok)
+                    {
+                        if (r.h.lvl >= k_err_lvl)
+                        {
+                            high_delivered.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        else
+                        {
+                            low_delivered.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                    verify(v.data, v.size);
+                    ring.pop();
+                }
+                const std::uint64_t req = drain_req.load(std::memory_order_acquire);
+                if (req > drain_ack.load(std::memory_order_relaxed) && ring.empty())
+                {
+                    drain_ack.store(req, std::memory_order_release);
+                }
+                if (!did_work)
+                {
+                    std::this_thread::yield();
+                }
+            }
+            for (auto v = ring.peek(); v.data != nullptr; v = ring.peek())
+            {
+                clio::wire::parsed_record r{};
+                if (clio::wire::parse_record({v.data, v.size}, r) == clio::status::ok)
+                {
+                    if (r.h.lvl >= k_err_lvl)
+                    {
+                        high_delivered.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    else
+                    {
+                        low_delivered.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                verify(v.data, v.size);
+                ring.pop();
+            }
+        });
+
+    auto wait_drained = [&]
+    {
+        stall_consumer.store(false, std::memory_order_release);
+        const std::uint64_t next = drain_req.load(std::memory_order_relaxed) + 1U;
+        drain_req.store(next, std::memory_order_release);
+        while (drain_ack.load(std::memory_order_acquire) < next)
+        {
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    };
+
+    std::uint64_t next_c[k_max_producers];
+    for (auto& c : next_c)
+    {
+        c = 1;
+    }
+
+    stats_accum total_acc{};
+    stats_accum loss_free_acc{};
+    stats_accum burst_acc{};
+    stats_accum recovery_acc{};
+    stats_accum stall_acc{};
+    stats_accum overload_acc{};
+    std::uint64_t high_attempted = 0;
+    std::uint64_t low_attempted = 0;
+    std::uint64_t aborts_verified = 0;
+    std::uint64_t cycles = 0;
+    std::uint64_t rss_min_kib = read_rss_kib();
+    std::uint64_t rss_max_kib = rss_min_kib;
+    double last_report_sec = 0.0;
+
+    auto elapsed_sec = [&]() noexcept -> double
+    { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+
+    while (elapsed_sec() < target_seconds &&
+           (seconds > 0 || cycles < std::max<std::uint64_t>(1, ops / 50000)))
+    {
+        ++cycles;
+
+        // Phase 1: Realistic loss-free logging (paced 2 producers, 0 drops expected).
+        {
+            const unsigned lf_prods = std::min(producers, 2U);
+            constexpr std::uint64_t k_lf_each = 400;
+            std::vector<std::thread> th;
+            for (unsigned p = 0; p < lf_prods; ++p)
+            {
+                const std::uint64_t first = next_c[p];
+                next_c[p] += k_lf_each;
+                th.emplace_back(
+                    [p, first, cycles]
+                    {
+                        rng64 rng(g_seed ^ (std::uint64_t{p + 1U} * 0x9E3779B97F4A7C15ULL) ^
+                                  cycles);
+                        auto& st = g_prod[p];
+                        for (std::uint64_t c = first; c < first + k_lf_each; ++c)
+                        {
+                            st.attempted.fetch_add(1, std::memory_order_relaxed);
+                            emit_sample_record(p, c, rng);
+                            if ((c & 15U) == 0U)
+                            {
+                                std::this_thread::sleep_for(std::chrono::microseconds(25));
+                            }
+                        }
+                    });
+            }
+            for (auto& t : th)
+            {
+                t.join();
+            }
+            wait_drained();
+            const auto d = lg.take_stats();
+            loss_free_acc.absorb(d);
+            total_acc.absorb(d);
+            if (d.dropped != 0)
+            {
+                fail("mixed-endurance loss-free phase dropped records", d.dropped, 0);
+            }
+        }
+
+        // Phase 2: Bursty logging exceeding ring, followed by drain & loss-free recovery.
+        {
+            constexpr std::uint64_t k_burst_each = 25'000;
+            std::vector<std::thread> th;
+            for (unsigned p = 0; p < producers; ++p)
+            {
+                const std::uint64_t first = next_c[p];
+                next_c[p] += k_burst_each;
+                th.emplace_back(
+                    [p, first, cycles]
+                    {
+                        rng64 rng(g_seed ^ (std::uint64_t{p + 11U} * 0xBF58476D1CE4E5B9ULL) ^
+                                  cycles);
+                        auto& st = g_prod[p];
+                        for (std::uint64_t c = first; c < first + k_burst_each; ++c)
+                        {
+                            st.attempted.fetch_add(1, std::memory_order_relaxed);
+                            emit_sample_record(p, c, rng);
+                        }
+                    });
+            }
+            for (auto& t : th)
+            {
+                t.join();
+            }
+            wait_drained();
+            const auto d_burst = lg.take_stats();
+            burst_acc.absorb(d_burst);
+            total_acc.absorb(d_burst);
+
+            // Recovery burst: paced, must experience 0 drops.
+            constexpr std::uint64_t k_rec_each = 32;
+            th.clear();
+            for (unsigned p = 0; p < producers; ++p)
+            {
+                const std::uint64_t first = next_c[p];
+                next_c[p] += k_rec_each;
+                th.emplace_back(
+                    [p, first, cycles]
+                    {
+                        rng64 rng(g_seed ^ (std::uint64_t{p + 23U} * 0x94D049BB133111EBULL) ^
+                                  cycles);
+                        auto& st = g_prod[p];
+                        for (std::uint64_t c = first; c < first + k_rec_each; ++c)
+                        {
+                            st.attempted.fetch_add(1, std::memory_order_relaxed);
+                            emit_sample_record(p, c, rng);
+                            std::this_thread::sleep_for(std::chrono::microseconds(20));
+                        }
+                    });
+            }
+            for (auto& t : th)
+            {
+                t.join();
+            }
+            wait_drained();
+            const auto d_rec = lg.take_stats();
+            recovery_acc.absorb(d_rec);
+            total_acc.absorb(d_rec);
+            if (d_rec.dropped != 0)
+            {
+                fail("mixed-endurance burst recovery dropped records", d_rec.dropped, 0);
+            }
+        }
+
+        // Phase 3: Mixed-priority logging (producer 0 = CRITICAL, others = INFO).
+        {
+            constexpr std::uint64_t k_high_n = 64;
+            constexpr std::uint64_t k_low_n = 25'000;
+            std::vector<std::thread> th;
+            const std::uint64_t h_first = next_c[0];
+            next_c[0] += k_high_n;
+            high_attempted += k_high_n;
+            th.emplace_back(
+                [h_first]
+                {
+                    auto& st = g_prod[0];
+                    for (std::uint64_t c = h_first; c < h_first + k_high_n; ++c)
+                    {
+                        st.attempted.fetch_add(1, std::memory_order_relaxed);
+                        CLIO_LOG_M(soak, CRITICAL, "p={} c={} k={}", 0U, c, check_word(0U, c));
+                        std::this_thread::sleep_for(std::chrono::microseconds(50));
+                    }
+                });
+            for (unsigned p = 1; p < producers; ++p)
+            {
+                const std::uint64_t first = next_c[p];
+                next_c[p] += k_low_n;
+                low_attempted += k_low_n;
+                th.emplace_back(
+                    [p, first, cycles]
+                    {
+                        rng64 rng(g_seed ^ (std::uint64_t{p + 37U} * 0x9E3779B97F4A7C15ULL) ^
+                                  cycles);
+                        auto& st = g_prod[p];
+                        for (std::uint64_t c = first; c < first + k_low_n; ++c)
+                        {
+                            st.attempted.fetch_add(1, std::memory_order_relaxed);
+                            emit_sample_record(p, c, rng);
+                        }
+                    });
+            }
+            for (auto& t : th)
+            {
+                t.join();
+            }
+            wait_drained();
+            total_acc.absorb(lg.take_stats());
+        }
+
+        // Phase 4: Consumer stall + recovery.
+        {
+            stall_consumer.store(true, std::memory_order_release);
+            constexpr std::uint64_t k_stall_each = 10'000;
+            std::vector<std::thread> th;
+            for (unsigned p = 0; p < producers; ++p)
+            {
+                const std::uint64_t first = next_c[p];
+                next_c[p] += k_stall_each;
+                th.emplace_back(
+                    [p, first, cycles]
+                    {
+                        rng64 rng(g_seed ^ (std::uint64_t{p + 53U} * 0xBF58476D1CE4E5B9ULL) ^
+                                  cycles);
+                        auto& st = g_prod[p];
+                        for (std::uint64_t c = first; c < first + k_stall_each; ++c)
+                        {
+                            st.attempted.fetch_add(1, std::memory_order_relaxed);
+                            emit_sample_record(p, c, rng);
+                        }
+                    });
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            stall_consumer.store(false, std::memory_order_release);
+            for (auto& t : th)
+            {
+                t.join();
+            }
+            wait_drained();
+            const auto d_stall = lg.take_stats();
+            stall_acc.absorb(d_stall);
+            total_acc.absorb(d_stall);
+        }
+
+        // Phase 5: Controlled overload + reservation lifecycle (reserve/abort) verification.
+        {
+            constexpr std::uint64_t k_ov_each = 40'000;
+            std::vector<std::thread> th;
+            for (unsigned p = 0; p < producers; ++p)
+            {
+                const std::uint64_t first = next_c[p];
+                next_c[p] += k_ov_each;
+                th.emplace_back(
+                    [p, first, cycles]
+                    {
+                        rng64 rng(g_seed ^ (std::uint64_t{p + 71U} * 0x94D049BB133111EBULL) ^
+                                  cycles);
+                        auto& st = g_prod[p];
+                        for (std::uint64_t c = first; c < first + k_ov_each; ++c)
+                        {
+                            st.attempted.fetch_add(1, std::memory_order_relaxed);
+                            emit_sample_record(p, c, rng);
+                        }
+                    });
+            }
+            for (auto& t : th)
+            {
+                t.join();
+            }
+            wait_drained();
+            const auto d_ov = lg.take_stats();
+            overload_acc.absorb(d_ov);
+            total_acc.absorb(d_ov);
+
+            // Explicit reservation lifecycle check: reserve -> abort -> double-abort rejected.
+            auto res = ring.reserve(32U);
+            if (res)
+            {
+                if (ring.abort(res) != clio::status::ok)
+                {
+                    fail("mixed-endurance reservation abort failed");
+                }
+                if (ring.abort(res) != clio::status::invalid_argument)
+                {
+                    fail("mixed-endurance double abort was not rejected");
+                }
+                ++aborts_verified;
+            }
+            wait_drained();
+        }
+
+        const std::uint64_t rss = read_rss_kib();
+        if (rss > 0)
+        {
+            if (rss_min_kib == 0 || rss < rss_min_kib)
+            {
+                rss_min_kib = rss;
+            }
+            if (rss > rss_max_kib)
+            {
+                rss_max_kib = rss;
+            }
+        }
+
+        const double now_s = elapsed_sec();
+        if (now_s - last_report_sec >= 600.0)
+        {
+            last_report_sec = now_s;
+            std::printf("endurance-progress: elapsed=%.1fs cycles=%" PRIu64 " emitted=%" PRIu64
+                        " dropped=%" PRIu64 " rss_kib=%" PRIu64 " failures=%" PRIu64 "\n",
+                        now_s, cycles, total_acc.emitted, total_acc.dropped, rss,
+                        g_failures.load());
+            std::fflush(stdout);
+        }
+    }
+
+    // Final loss-free recovery verification burst on the exact same persistent logger.
+    {
+        constexpr std::uint64_t k_final_each = 64;
+        for (unsigned p = 0; p < producers; ++p)
+        {
+            const std::uint64_t first = next_c[p];
+            next_c[p] += k_final_each;
+            rng64 rng(g_seed ^ 0xF1A11234ULL ^ p);
+            auto& st = g_prod[p];
+            for (std::uint64_t c = first; c < first + k_final_each; ++c)
+            {
+                st.attempted.fetch_add(1, std::memory_order_relaxed);
+                emit_sample_record(p, c, rng);
+                std::this_thread::sleep_for(std::chrono::microseconds(20));
+            }
+        }
+        wait_drained();
+        const auto d_final = lg.take_stats();
+        recovery_acc.absorb(d_final);
+        total_acc.absorb(d_final);
+        if (d_final.dropped != 0)
+        {
+            fail("mixed-endurance final recovery burst dropped records", d_final.dropped, 0);
+        }
+    }
+
+    stop_consumer.store(true, std::memory_order_release);
+    consumer.join();
+    total_acc.absorb(lg.take_stats());
+    clio::log::install(nullptr);
+
+    std::uint64_t total_attempted = 0;
+    std::uint64_t total_delivered = 0;
+    for (unsigned p = 0; p < producers; ++p)
+    {
+        total_attempted += g_prod[p].attempted.load(std::memory_order_relaxed);
+        total_delivered += g_prod[p].delivered;
+    }
+
+    if (total_attempted != total_acc.emitted + total_acc.dropped)
+    {
+        fail("mixed-endurance attempted != emitted + dropped", total_attempted,
+             total_acc.emitted + total_acc.dropped);
+    }
+    if (total_delivered != total_acc.emitted)
+    {
+        fail("mixed-endurance delivered != emitted", total_delivered, total_acc.emitted);
+    }
+    if (ring.corrupt())
+    {
+        fail("mixed-endurance ring reported corrupt");
+    }
+
+    const std::uint64_t h_del = high_delivered.load(std::memory_order_relaxed);
+    const double h_surv =
+        high_attempted > 0
+            ? (100.0 * static_cast<double>(h_del) / static_cast<double>(high_attempted))
+            : 100.0;
+    const double elapsed = std::max(1e-6, elapsed_sec());
+    const std::uint64_t f = g_failures.load();
+
+    std::printf("soak: workload=mixed-endurance seed=%" PRIu64
+                " producers=%u ring=%u reserve=%u cycles=%" PRIu64 " elapsed=%.2fs\n",
+                g_seed, producers, ring_bytes, prio_reserve, cycles, elapsed);
+    std::printf("soak: attempted=%" PRIu64 " accepted=%" PRIu64 " dropped=%" PRIu64
+                " delivered=%" PRIu64 " (%.2f Mops/s)\n",
+                total_attempted, total_acc.emitted, total_acc.dropped, total_delivered,
+                static_cast<double>(total_attempted) / (elapsed * 1e6));
+    std::printf("soak: phases loss_free=%" PRIu64 "/0drop burst=%" PRIu64 "acc/%" PRIu64
+                "drop recovery=%" PRIu64 "/0drop stall=%" PRIu64 "acc/%" PRIu64
+                "drop overload=%" PRIu64 "acc/%" PRIu64 "drop\n",
+                loss_free_acc.emitted, burst_acc.emitted, burst_acc.dropped, recovery_acc.emitted,
+                stall_acc.emitted, stall_acc.dropped, overload_acc.emitted, overload_acc.dropped);
+    std::printf("soak: high_prio attempted=%" PRIu64 " delivered=%" PRIu64
+                " (%.2f%% survival) | aborts_verified=%" PRIu64 " | rss_kib min=%" PRIu64
+                " max=%" PRIu64 " | ring_corrupt=%d\n",
+                high_attempted, h_del, h_surv, aborts_verified, rss_min_kib, rss_max_kib,
+                ring.corrupt() ? 1 : 0);
+    std::printf("soak: %s (%" PRIu64 " integrity failures)\n", f ? "FAIL" : "PASS", f);
+    return f ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1801,10 +2297,11 @@ int main(int argc, char** argv)
         {
             if (!parse_workload(argv[i + 1], workload))
             {
-                std::fprintf(stderr,
-                             "unknown --workload '%s' (expected: overload, loss-free, bursty, "
-                             "mixed-priority, stalled-consumer, multi-subsystem)\n",
-                             argv[i + 1]);
+                std::fprintf(
+                    stderr,
+                    "unknown --workload '%s' (expected: overload, loss-free, bursty, "
+                    "mixed-priority, stalled-consumer, multi-subsystem, mixed-endurance)\n",
+                    argv[i + 1]);
                 return 2;
             }
         }
@@ -1836,6 +2333,8 @@ int main(int argc, char** argv)
             return run_stalled_consumer(ops, seconds, producers, ring_bytes);
         case workload_kind::multi_subsystem:
             return run_multi_subsystem(ops, seconds, producers, ring_bytes);
+        case workload_kind::mixed_endurance:
+            return run_mixed_endurance(ops, seconds, producers, ring_bytes);
     }
     return 2;
 }

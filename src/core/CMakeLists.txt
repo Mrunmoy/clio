@@ -6,6 +6,21 @@
 option(CLIO_ARMV6M_ATOMICS "Provide __atomic_* functions for single-core ARMv6-M" OFF)
 option(CLIO_CORTEXM_ATOMIC64
     "Provide 64-bit __atomic_*_8 functions via PRIMASK for single-core Cortex-M3/M4/M7" OFF)
+option(CLIO_MULTICORE "Target has multiple cores sharing Clio memory" OFF)
+
+if(CLIO_ARMV6M_ATOMICS OR CLIO_CORTEXM_ATOMIC64)
+    if(CLIO_MULTICORE)
+        message(FATAL_ERROR
+            "PRIMASK atomics (CLIO_ARMV6M_ATOMICS / CLIO_CORTEXM_ATOMIC64) are restricted to "
+            "single-core Cortex-M targets. Disable them when CLIO_MULTICORE=ON and supply "
+            "hardware-spinlock __atomic_* implementations.")
+    endif()
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Generic" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+        message(FATAL_ERROR
+            "PRIMASK atomics (CLIO_ARMV6M_ATOMICS / CLIO_CORTEXM_ATOMIC64) require a bare-metal "
+            "ARM Cortex-M toolchain (CMAKE_SYSTEM_NAME=Generic, CMAKE_SYSTEM_PROCESSOR=arm).")
+    endif()
+endif()
 
 if(CLIO_ARMV6M_ATOMICS)
     clio_add_module(clio_armv6m_atomics ALIAS clio::armv6m_atomics

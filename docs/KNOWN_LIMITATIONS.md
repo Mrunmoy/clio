@@ -29,12 +29,20 @@ to do about it. The engineering journal (ENGINEERING_JOURNAL.md) has the history
 
 ## Functional limitations
 
-- **ARMv6-M atomics are single-core only.** ARMv6-M has no LDREX/STREX, so `std::atomic`
-  read-modify-write operations become `__atomic_*` library calls. `-DCLIO_ARMV6M_ATOMICS=ON`
-  (set by the `arm-cortex-m0plus` toolchain file) builds `clio::armv6m_atomics`, which implements
-  them by masking interrupts. That is correct on one core only. A multi-core ARMv6-M part must
-  supply its own `__atomic_*` functions using a hardware spinlock. Interrupt masking also adds
-  a few cycles of interrupt latency per atomic operation.
+- **Cortex-M PRIMASK atomics (`CLIO_ARMV6M_ATOMICS` / `CLIO_CORTEXM_ATOMIC64`) are single-core only.**
+  ARMv6-M has no `LDREX`/`STREX` (`CLIO_ARMV6M_ATOMICS=ON` provides 1/2/4/8-byte `__atomic_*`),
+  and ARMv7-M / Cortex-M3/M4/M7 has no `LDREXD`/`STREXD` (`CLIO_CORTEXM_ATOMIC64=ON` provides
+  8-byte `__atomic_*_8` only, leaving 1/2/4-byte ops as hardware `LDREX`/`STREX`). Both mask
+  configurable-priority interrupts via `PRIMASK` and honor supplied memory-order arguments with
+  architectural `DMB` barriers and compiler memory clobbers. Restrictions:
+  - **Single-core only:** setting `-DCLIO_MULTICORE=ON` or building for non-Cortex-M targets
+    is rejected at CMake configure time and `#error` compile time. Multi-core Cortex-M parts
+    sharing Clio memory must supply hardware-spinlock `__atomic_*` implementations.
+  - **Exception-context restriction:** `PRIMASK` masks IRQ/SysTick/PendSV/SVCall, **not** NMI
+    or HardFault. NMI and HardFault handlers must not invoke normal ring/flight-recorder paths
+    relying on `PRIMASK` atomics; use Clio's emergency crash path (`clio::crash`) and
+    `freeze_from_fault()` instead.
+  - **Latency:** masking `PRIMASK` adds a few cycles of interrupt latency per atomic call.
 - **Flight recorder `overwrite_oldest` wrap barrier.** Under concurrent multi-producer
   `overwrite_oldest`, wrapping back to offset `0` requires `in_flight == 0` so no producer ever
   writes concurrently to bytes owned by another in-flight producer (zero C++ data races;

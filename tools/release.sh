@@ -331,7 +331,11 @@ cmd_package() {
 
     local req_tools=(cmake ninja python3 arm-none-eabi-g++ arm-none-eabi-nm arm-none-eabi-size)
     if [[ "${require_aarch64}" == "true" ]]; then
-        req_tools+=(aarch64-linux-gnu-g++)
+        if command -v aarch64-unknown-linux-gnu-g++ >/dev/null 2>&1; then
+            req_tools+=(aarch64-unknown-linux-gnu-g++)
+        else
+            req_tools+=(aarch64-linux-gnu-g++)
+        fi
     fi
     ensure_tools "${req_tools[@]}"
 
@@ -383,7 +387,7 @@ cmd_package() {
     tar -C "${m4_stage}" -czf "dist/${pkg_m4}.tar.gz" --transform "s,^\.,${pkg_m4}," .
 
     # 3. Linux aarch64 (optional locally; mandatory in CI with --require-aarch64)
-    if command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; then
+    if command -v aarch64-linux-gnu-g++ >/dev/null 2>&1 || command -v aarch64-unknown-linux-gnu-g++ >/dev/null 2>&1; then
         local a64_build="build/release-pkg/aarch64"
         local a64_stage="build/release-pkg/stage-aarch64"
         env -u CC -u CXX -u AR -u NM -u SIZE -u OBJCOPY -u OBJDUMP \
@@ -397,10 +401,10 @@ cmd_package() {
         local pkg_a64="clio-${tag}-linux-aarch64"
         tar -C "${a64_stage}" -czf "dist/${pkg_a64}.tar.gz" --transform "s,^\.,${pkg_a64}," .
     elif [[ "${require_aarch64}" == "true" ]]; then
-        echo "Error: aarch64-linux-gnu-g++ is required when --require-aarch64 is set." >&2
+        echo "Error: aarch64 cross-compiler (aarch64-linux-gnu-g++ or aarch64-unknown-linux-gnu-g++) is required when --require-aarch64 is set." >&2
         exit 1
     else
-        echo "[release] Note: aarch64-linux-gnu-g++ not found locally; skipping linux-aarch64 tarball."
+        echo "[release] Note: aarch64 cross-compiler not found locally; skipping linux-aarch64 tarball."
     fi
 
     # 4. Host Python wheel & sdist
