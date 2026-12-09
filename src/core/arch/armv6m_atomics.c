@@ -112,7 +112,9 @@ static inline void clio_irq_restore(uint32_t primask)
     CLIO_ATOMIC_RMW(N, T, xor, old ^ v)                                                            \
     CLIO_ATOMIC_RMW(N, T, nand, ~(old & v))
 
+#ifndef CLIO_ATOMIC64_ONLY
 CLIO_ATOMIC_ALL(1, uint8_t)
 CLIO_ATOMIC_ALL(2, uint16_t)
 CLIO_ATOMIC_ALL(4, uint32_t)
+#endif
 CLIO_ATOMIC_ALL(8, uint64_t)

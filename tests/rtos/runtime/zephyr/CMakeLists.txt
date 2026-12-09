@@ -29,3 +29,8 @@ target_sources(app PRIVATE
     ${CLIO_ROOT}/src/flight_recorder/recorder.cpp
     ${CLIO_ROOT}/src/flight_recorder/decode.cpp
 )
+if(CONFIG_ARM)
+    target_sources(app PRIVATE ${CLIO_ROOT}/src/core/arch/armv6m_atomics.c)
+    set_source_files_properties(${CLIO_ROOT}/src/core/arch/armv6m_atomics.c
+        PROPERTIES COMPILE_DEFINITIONS CLIO_ATOMIC64_ONLY=1)
+endif()
