@@ -20,7 +20,7 @@ env:
 
 jobs:
   format:
-    name: Code formatting (clang-format)
+    name: Formatting & static hygiene
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -28,16 +28,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-format
-      - name: Check formatting
-        run: tools/format.sh --check
+      - name: Check formatting and static hygiene
+        run: ./tools/build.sh format
 
   host:
-    name: Host ${{ matrix.preset }}
+    name: Host ${{ matrix.target }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        preset: [host-debug, host-release, host-clang, host-sanitizers, host-tsan]
+        target: [debug, release, clang, sanitizers, tsan]
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
@@ -50,12 +50,19 @@ jobs:
             sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.rsyslogd || true
           fi
       - name: Build and test
-        run: tools/build.sh ${{ matrix.preset }}
-      - name: Verify zero allocation and report footprint
-        if: matrix.preset == 'host-release'
+        run: ./tools/build.sh ${{ matrix.target }}
+
+  examples:
+    name: Examples
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
         run: |
-          cmake --build --preset host-release --target clio_verify_no_alloc
-          cmake --build --preset host-release --target clio_report_footprint
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build g++
+      - name: Build and run examples
+        run: ./tools/build.sh examples
 
   aarch64:
     name: Linux AArch64 (qemu-aarch64 user mode)
@@ -67,7 +74,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build g++-aarch64-linux-gnu qemu-user
       - name: Build and test
-        run: tools/build.sh aarch64-linux
+        run: ./tools/build.sh arm64
 
   embedded:
     name: Cortex-M/A builds and QEMU system emulation
@@ -84,18 +91,10 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install -e "host[elf]"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: Library builds
-        run: tools/build.sh --no-test arm-cortex-m0plus arm-cortex-m3 arm-cortex-m4 arm-cortex-m7 arm-cortex-a9
-      - name: Verify zero allocation and report footprint (Cortex-M4)
-        run: |
-          cmake --build --preset arm-cortex-m4 --target clio_verify_no_alloc
-          cmake --build --preset arm-cortex-m4 --target clio_report_footprint
-      - name: QEMU crash capture (emulated, not hardware)
-        run: tests/qemu/crash/run.sh
-      - name: QEMU ARMv6-M logging integrity on Cortex-M0 (emulated, not hardware)
-        run: tests/qemu/armv6m/run.sh
-      - name: QEMU acceptance demo (emulated, not hardware)
-        run: examples/qemu_acceptance/run.sh
+      - name: Cross-compile ARM Cortex-M/A and verify Cortex-M4 no-alloc & footprint
+        run: ./tools/build.sh arm
+      - name: QEMU ARM system emulation (emulated, not hardware)
+        run: ./tools/build.sh emulate
 
   host-tools:
     name: Host tools (Python)
@@ -120,9 +119,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build clang llvm
       - name: Build and run each target briefly
-        run: tools/build.sh host-fuzz
+        run: ./tools/build.sh fuzz
 
-  package:
+  consume:
     name: Install and find_package consumer
     runs-on: ubuntu-24.04
     steps:
@@ -130,6 +129,6 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build
-      - name: Package
-        run: tools/package.sh host-release
+          sudo apt-get install -y --no-install-recommends ninja-build g++
+      - name: Install and verify consumer
+        run: ./tools/build.sh consume
