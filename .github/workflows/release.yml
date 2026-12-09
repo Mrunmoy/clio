@@ -2,8 +2,9 @@
 # Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
 # Release on a merged pull request to main after CI succeeded, or by manual dispatch.
-# Mirrors the Charon/Iris convention: SemVer tag, patch auto-bump, artifacts + SHA256SUMS.
-# Nothing is published unless CI passed for the exact commit being released.
+# Mirrors the Charon convention: SemVer tag, patch auto-bump, artifacts + SHA256SUMS.
+# Nothing is published — automatically or manually — unless CI (ci.yml) completed with
+# conclusion == success for the exact selected main commit SHA.
 
 name: Release
 
@@ -38,11 +39,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       should_release: ${{ steps.check.outputs.should_release }}
       release_sha: ${{ steps.check.outputs.release_sha }}
     steps:
-      - id: check
+      - name: Verify main branch, PR merge (for automatic runs), and successful CI on exact commit
+        id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
@@ -52,25 +55,51 @@ jobs:
           WORKFLOW_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
+          TARGET_SHA=""
+
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
             if [[ "${REF_NAME}" != "main" ]]; then
-              echo "should_release=false" >> "${GITHUB_OUTPUT}"; echo "Releases only from main."; exit 0
+              echo "should_release=false" >> "${GITHUB_OUTPUT}"
+              echo "Refusing manual release from non-main ref '${REF_NAME}'." >&2
+              exit 1
             fi
-            echo "should_release=true" >> "${GITHUB_OUTPUT}"
-            echo "release_sha=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+            TARGET_SHA="${GITHUB_SHA}"
+          else
+            if [[ "${WORKFLOW_CONCLUSION}" != "success" || "${WORKFLOW_EVENT}" != "push" ]]; then
+              echo "should_release=false" >> "${GITHUB_OUTPUT}"
+              echo "Skipping release (CI conclusion=${WORKFLOW_CONCLUSION}, event=${WORKFLOW_EVENT})."
+              exit 0
+            fi
+            TARGET_SHA="${WORKFLOW_SHA}"
+            MERGED_MAIN_PRS="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TARGET_SHA}/pulls" \
+              --jq '[.[] | select(.merged_at != null and .base.ref == "main")] | length')"
+            echo "Merged PRs targeting main for ${TARGET_SHA}: ${MERGED_MAIN_PRS}"
+            if [[ "${MERGED_MAIN_PRS}" -lt 1 ]]; then
+              echo "should_release=false" >> "${GITHUB_OUTPUT}"
+              echo "Skipping automatic release: commit ${TARGET_SHA} has no merged PR targeting main."
+              exit 0
+            fi
+          fi
+
+          # Mandatory CI gate for BOTH workflow_run and workflow_dispatch:
+          # verify ci.yml has a completed + success run for the exact TARGET_SHA.
+          CI_SUCCESS_COUNT="$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&status=completed&per_page=20" \
+            --jq "[.workflow_runs[] | select(.head_sha == \"${TARGET_SHA}\" and .status == \"completed\" and .conclusion == \"success\")] | length")"
+          echo "Completed successful ci.yml runs for ${TARGET_SHA}: ${CI_SUCCESS_COUNT}"
+          if [[ "${CI_SUCCESS_COUNT}" -lt 1 ]]; then
+            echo "should_release=false" >> "${GITHUB_OUTPUT}"
+            if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+              echo "Error: refusing manual release for ${TARGET_SHA}; no completed successful ci.yml run found for this exact commit." >&2
+              exit 1
+            fi
+            echo "Skipping release: no completed successful ci.yml run found for ${TARGET_SHA}."
             exit 0
           fi
-          if [[ "${WORKFLOW_CONCLUSION}" != "success" || "${WORKFLOW_EVENT}" != "push" ]]; then
-            echo "should_release=false" >> "${GITHUB_OUTPUT}"; exit 0
-          fi
-          merged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${WORKFLOW_SHA}/pulls" \
-            --jq '[.[] | select(.merged_at != null)] | length')"
-          if [[ "${merged}" -ge 1 ]]; then
-            echo "should_release=true" >> "${GITHUB_OUTPUT}"
-            echo "release_sha=${WORKFLOW_SHA}" >> "${GITHUB_OUTPUT}"
-          else
-            echo "should_release=false" >> "${GITHUB_OUTPUT}"
-          fi
+
+          echo "should_release=true" >> "${GITHUB_OUTPUT}"
+          echo "release_sha=${TARGET_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "Release approved for ${TARGET_SHA} (event=${EVENT_NAME})."
 
   release:
     name: Build artifacts and publish
@@ -80,61 +109,95 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout exact release commit
+        uses: actions/checkout@v4
         with:
           ref: ${{ needs.check-trigger.outputs.release_sha }}
           fetch-depth: 0
-      - name: Install tools
+
+      - name: Install build and cross-compilation tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build gcc-arm-none-eabi \
             libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib g++-aarch64-linux-gnu \
             python3-build
-      - name: Determine version
+
+      - name: Determine release version
         id: version
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
           set -euo pipefail
-          tag="${INPUT_VERSION:-$(tools/release.sh next-version)}"
+          tag="${INPUT_VERSION:-$(./tools/release.sh next-version)}"
           [[ "${tag}" == v* ]] || tag="v${tag}"
-          [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]] || { echo "bad tag ${tag}"; exit 1; }
-          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then echo "tag exists"; exit 1; fi
+          if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid version tag: ${tag} (expected SemVer like v0.1.0)" >&2
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "Tag ${tag} already exists!" >&2
+            exit 1
+          fi
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
-      - name: Validate, verify no-alloc, report footprint, and package
+          echo "Resolved release tag: ${tag}"
+
+      - name: Build, verify no-alloc, report footprint, and package release artifacts
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          tools/build.sh host-release
-          cmake --build --preset host-release --target clio_verify_no_alloc
-          cmake --build --preset host-release --target clio_report_footprint
-          tools/package.sh host-release "${TAG#v}"
-          tools/package.sh arm-cortex-m4 "${TAG#v}"
-          cmake --build build/package/arm-cortex-m4/build --target clio_verify_no_alloc
-          cmake --build build/package/arm-cortex-m4/build --target clio_report_footprint
-          tools/package.sh aarch64-linux "${TAG#v}"
+          ./tools/release.sh package "${TAG}" --require-aarch64
           test -s dist/SHA256SUMS.txt
+
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: clio-release-${{ steps.version.outputs.tag }}
           path: dist/*
           if-no-files-found: error
-      - name: Publish
+
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
-          SHA: ${{ needs.check-trigger.outputs.release_sha }}
+          RELEASE_SHA: ${{ needs.check-trigger.outputs.release_sha }}
           PRERELEASE: ${{ github.event.inputs.prerelease == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          NOTES_FILE="$(mktemp)"
+          {
+            echo "## Release Artifacts"
+            echo ""
+            echo "- \`clio-${TAG}-linux-x86_64.tar.gz\` — Linux x86_64 static libraries (\`Release\`, verified zero-alloc), public headers, and CMake config"
+            echo "- \`clio-${TAG}-arm-cortex-m4.tar.gz\` — ARM Cortex-M4 static libraries (\`MinSizeRel\`, verified zero-alloc), public headers, and CMake config"
+            echo "- \`clio-${TAG}-linux-aarch64.tar.gz\` — Linux aarch64 static libraries, public headers, and CMake config"
+            echo "- \`clio_tools-*.whl\` / \`clio_tools-*.tar.gz\` — Host Python tools package"
+            echo "- \`SHA256SUMS.txt\` — SHA-256 checksums for all release artifacts"
+            echo ""
+            if [[ -f build/release-pkg/footprint-arm-cortex-m4.md ]]; then
+              echo "## Static Footprint (ARM Cortex-M4, \`MinSizeRel\`)"
+              echo ""
+              sed -n '/^| Archive/,$p' build/release-pkg/footprint-arm-cortex-m4.md
+              echo ""
+            fi
+            if GENERATED="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="${TAG}" \
+              -f target_commitish="${RELEASE_SHA}" \
+              --jq '.body')"; then
+              printf '%s\n' "${GENERATED}"
+            else
+              echo "::warning::Failed to generate GitHub release notes via API for ${TAG} at ${RELEASE_SHA}." >&2
+              echo "See commit history at \`${RELEASE_SHA}\` for changes."
+            fi
+          } > "${NOTES_FILE}"
+
           EXTRA_ARGS=()
           if [[ "${PRERELEASE}" == "true" ]]; then
             EXTRA_ARGS+=(--prerelease)
           fi
+
           gh release create "${TAG}" dist/* \
-            --target "${SHA}" \
+            --target "${RELEASE_SHA}" \
             --title "Clio ${TAG}" \
-            --generate-notes \
+            --notes-file "${NOTES_FILE}" \
             "${EXTRA_ARGS[@]}"
