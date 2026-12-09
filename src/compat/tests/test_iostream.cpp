@@ -119,20 +119,22 @@ log::logger* g_death_logger = nullptr;
     // Runs after the Clio hook: print what reached the ring, then abort.
     buffer::mpsc_ring* ring = g_death_logger->ring();
     sinks::dispatcher d;
-    (void)d.init(*ring);
     char line[128];
     sinks::text_sink ts;
     sinks::format_options o;
     o.timestamp = false;
-    (void)ts.init({[](void*, const char* t, std::size_t n) noexcept
-                   {
-                       (void)!::write(2, t, n);
-                       return status::ok;
-                   },
-                   nullptr},
-                  line, sizeof line, nullptr, o);
-    (void)d.attach(ts);
-    d.drain(16);
+    if (d.init(*ring) == status::ok &&
+        ts.init({[](void*, const char* t, std::size_t n) noexcept
+                 {
+                     (void)!::write(2, t, n);
+                     return status::ok;
+                 },
+                 nullptr},
+                line, sizeof line, nullptr, o) == status::ok &&
+        d.attach(ts) == status::ok)
+    {
+        d.drain(16);
+    }
     std::abort();
 }
 } // namespace

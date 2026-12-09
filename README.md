@@ -2,79 +2,171 @@
 
 Embedded-first observability for C++20: structured and deferred binary logging, tracing,
 metrics, profiling, distributed trace context, a flight recorder that survives reset, crash
-capture, a power-loss-safe journal, syslog, and drop-in routing for `printf`, `std::clog` and
-`syslog(3)`. The host side decodes, symbolicates and exports to Perfetto, CTF and OTLP.
+capture, a power-loss-safe journal, RFC 5424 syslog, and drop-in routing for `printf`,
+`std::clog`, and `syslog(3)`. The host toolkit decodes, symbolicates, and exports to
+Perfetto, CTF, and OTLP.
 
-The core needs no OS, heap, exceptions or RTTI. You supply the memory, so every buffer is
-bounded and lives where you put it. Anything you compile out costs nothing: the code, strings
-and symbols are gone and the arguments are never evaluated
-([proof](docs/ELIMINATION.md)).
+The core requires no OS, heap, exceptions, or RTTI. All buffers are caller-owned and bounded.
+Compiled-out instrumentation evaluates no arguments, emits no strings or dictionary entries,
+and produces object code identical to an uninstrumented build ([proof](docs/ELIMINATION.md)).
 
-> Status: 0.1.0, under active development, not released. Target results come from QEMU
-> emulation; no physical hardware has been tested yet. See
-> [Known limitations](docs/KNOWN_LIMITATIONS.md) and the [capability matrix](docs/CAPABILITIES.md).
+> **Qualification status (v0.1.0):**
+> - **Physical hardware qualification:** None yet. No tests have been executed on physical silicon.
+> - **QEMU target emulation:** Verified on emulated Cortex-M0, M3, M4, M7, and Cortex-A9.
+> - **Real RTOS runtime qualification:** Verified on FreeRTOS (`mps2-an385`), Zephyr (`qemu_cortex_m3`), and Eclipse ThreadX (Linux simulator).
+> - **Host micro-benchmarks:** Indicative x86-64 measurements only, not target cycle counts.
+>
+> See [Known limitations](docs/KNOWN_LIMITATIONS.md) and the [capability matrix](docs/CAPABILITIES.md).
 
-## A taste
+## Complete working example
+
+Every buffer is caller-owned and every `init()` / `attach()` return status is checked explicitly:
 
 ```cpp
+#include "clio/buffer/ring.hpp"
 #include "clio/log.hpp"
 #include "clio/log/logger.hpp"
-#include "clio/buffer/ring.hpp"
+#include "clio/sinks/dispatcher.hpp"
+#include "clio/sinks/text_sink.hpp"
 
-alignas(4) static std::uint8_t ring_mem[4096];
-static clio::buffer::mpsc_ring ring;
-static clio::log::logger logger;
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
 
-void init_logging()
+namespace
 {
-    (void)ring.init(ring_mem, sizeof ring_mem, /*priority_reserve=*/512);
-    (void)logger.init(ring, &my_clock);   // inject your clock
-    clio::log::install(&logger);
+
+std::uint64_t read_ticks(void* ctx) noexcept
+{
+    auto* ticks = static_cast<std::uint64_t*>(ctx);
+    return ++(*ticks);
 }
 
-void on_packet(unsigned channel, std::size_t bytes)
+clio::status write_stdout(void*, const char* text, std::size_t len) noexcept
 {
-    CLIO_INFO("rx channel={} bytes={}", channel, bytes);  // ~20 bytes on the wire, no format string
+    return std::fwrite(text, 1, len, stdout) == len ? clio::status::ok : clio::status::io_error;
+}
+
+} // namespace
+
+int main()
+{
+    alignas(4) static std::uint8_t ring_mem[4096];
+    static char line_buf[256];
+
+    std::uint64_t tick_counter = 0;
+    const clio::clock_source clock{
+        .read = &read_ticks,
+        .ctx = &tick_counter,
+        .domain = {.id = 1, .kind = clio::clock_kind::monotonic, .frequency_hz = 1'000'000},
+    };
+
+    clio::buffer::mpsc_ring ring;
+    if (ring.init(ring_mem, sizeof ring_mem, /*priority_reserve=*/512) != clio::status::ok)
+    {
+        return 1;
+    }
+
+    clio::log::logger logger;
+    if (logger.init(ring, &clock) != clio::status::ok)
+    {
+        return 1;
+    }
+
+    clio::sinks::dispatcher disp;
+    if (disp.init(ring) != clio::status::ok)
+    {
+        return 1;
+    }
+
+    clio::sinks::text_sink sink;
+    if (sink.init({.write = &write_stdout, .ctx = nullptr}, line_buf, sizeof line_buf) !=
+        clio::status::ok)
+    {
+        return 1;
+    }
+
+    if (disp.attach(sink) != clio::status::ok)
+    {
+        return 1;
+    }
+
+    clio::log::install(&logger);
+
+    const unsigned channel = 2;
+    const std::size_t bytes = 64;
+    CLIO_INFO("rx channel={} bytes={}", channel, bytes);  // binary record; format string stays in ELF
     CLIO_EVENT(dma_completed, channel, bytes);
+
+    disp.drain(16);
+    clio::log::install(nullptr);
+    return 0;
 }
 ```
 
-A sink drains the ring when you choose (idle loop, low-priority task) and sends COBS frames over
-UART, USB, a socket or a file. On the host:
+For deferred binary transport, attach a `clio::sinks::stream_sink` to emit COBS+CRC-32 frames
+over UART, USB, a socket, or a file, then decode on the host:
 
 ```sh
 pip install -e host
-clio dict firmware.elf                               # extract the dictionary -> firmware.events.json
+clio dict firmware.elf                               # extract dictionary -> firmware.events.json
 clio decode -d firmware.events.json capture.bin      # text (or --format json), with file:line
-clio analyse -d firmware.events.json capture.bin     # proves completeness or lists what was lost
+clio analyse -d firmware.events.json capture.bin     # proves completeness or lists exact drops
 clio crash --elf firmware.elf dump.txt               # decode and symbolicate a crash record
 clio trace -d firmware.events.json capture.bin --format perfetto -o trace.json
 ```
 
-## Configure per module, at compile time
+## Quick Start
+
+### Consume Clio in a CMake project
 
 ```cmake
-add_subdirectory(clio)
+add_subdirectory(clio) # or find_package(clio REQUIRED) after install
+
 clio_register_module(NAME storage LEVEL DEBUG TARGET storage_service)
 clio_register_module(NAME network LEVEL ERROR TRACE OFF TARGET net_stack)
+
+target_link_libraries(my_app PRIVATE clio::log clio::sinks)
 ```
 
-Or pick a deployment profile: `-DCLIO_PROFILE=release-silent|release|production|debug|trace`.
-See [CONFIGURATION.md](docs/CONFIGURATION.md).
+Or select a deployment profile globally:
+`-DCLIO_PROFILE=release-silent|release|production|debug|trace` (see [CONFIGURATION.md](docs/CONFIGURATION.md)).
 
-## Build and test
+### Build, test, and validate
+
+All presets live in `CMakePresets.json`. Requirements: CMake >= 3.25, Ninja, GCC >= 13 or
+Clang >= 17; for target builds and emulation: `arm-none-eabi-gcc`, `qemu-system-arm`,
+`aarch64-linux-gnu-g++`, and `qemu-aarch64` (all provided by `nix develop`).
 
 ```sh
-tools/build.sh                       # host-debug: build + 364 tests
-tools/build.sh host-sanitizers host-tsan host-clang aarch64-linux
-tools/build.sh --no-test arm-cortex-m4
-tests/qemu/crash/run.sh              # real faults on emulated Cortex-M3/M4/M7
-examples/qemu_acceptance/run.sh      # end-to-end demo, full vs release-silent
-tools/validate.sh                    # everything CI runs
+./tools/build.sh                                      # host-debug: build + ~437 C++ tests
+./tools/build.sh host-sanitizers host-tsan host-clang # ASan+UBSan, TSan (0 suppressions), Clang
+./tools/build.sh aarch64-linux                        # Linux AArch64 tests under qemu-aarch64
+./tools/build.sh --no-test arm-cortex-m4              # Cortex-M4 build + zero-alloc verification
+./tools/format.sh --check                             # verify clang-format compliance
+(cd host && python3 -m pytest)                        # 217+ host Python tests
+./tools/validate.sh                                   # full local validation matrix
+./tools/release.sh next-version                       # query next patch release tag (CI helper)
 ```
 
-Presets are in `CMakePresets.json`. Requirements: CMake ≥ 3.25, Ninja, GCC ≥ 13 or Clang ≥ 17;
-for targets `arm-none-eabi-gcc`, `qemu-system-arm`, `aarch64-linux-gnu-g++` and `qemu-user`.
+Target emulation and RTOS runtime suites:
+
+```sh
+tests/qemu/crash/run.sh          # 12/12 emulated faults (Cortex-M3/M4/M7 + Cortex-A9)
+tests/qemu/armv6m/run.sh         # Cortex-M0 interrupt-masking atomics on QEMU microbit
+examples/qemu_acceptance/run.sh  # Cortex-M4 end-to-end demo (full vs release-silent)
+tests/rtos/runtime/run.sh        # FreeRTOS, ThreadX, and Zephyr real RTOS runtime tests
+```
+
+## Verification summary
+
+| Environment | Scope | Evidence |
+|---|---|---|
+| **Physical hardware** | **Not yet tested** | No physical silicon has been qualified yet |
+| **Host (x86-64, AArch64)** | Unit, integration, sanitizers, fuzz, soak, host CLI | ~437 C++ CTest cases (GCC, Clang, ASan+UBSan, TSan with **0** suppressions in `tests/tsan.supp`), 217+ Python pytest cases (Perfetto TraceProcessor, `babeltrace2`, `opentelemetry-proto`), 6 libFuzzer targets + Python fuzzers, multi-workload integrity soak |
+| **QEMU target emulation** | Fault capture, ARMv6-M concurrency, M4 acceptance | 12/12 crash capture cases (Cortex-M3/M4/M7 + Cortex-A9), ARMv6-M SysTick+main concurrency (`microbit`), Cortex-M4 full vs `release-silent` acceptance |
+| **RTOS runtime / simulation** | Preemptive tasks, ISRs, trace hooks, flight recorder | FreeRTOS (`mps2-an385`), Zephyr (`qemu_cortex_m3`), Eclipse ThreadX (Linux simulator) |
+| **Host micro-benchmarks** | Indicative throughput/latency | x86-64 Release numbers in [ENGINEERING_REPORT.md](docs/ENGINEERING_REPORT.md) (not target cycle counts) |
 
 ## Documentation
 
@@ -85,9 +177,10 @@ for targets `arm-none-eabi-gcc`, `qemu-system-arm`, `aarch64-linux-gnu-g++` and 
 | Configuration and elimination | [CONFIGURATION](docs/CONFIGURATION.md), [ELIMINATION](docs/ELIMINATION.md) |
 | Features | [SINKS](docs/SINKS.md), [SYSLOG](docs/SYSLOG.md), [COMPATIBILITY](docs/COMPATIBILITY.md), [TRACING](docs/TRACING.md), [METRICS](docs/METRICS.md), [PROFILING](docs/PROFILING.md), [DISTRIBUTED](docs/DISTRIBUTED.md), [FLIGHT_RECORDER](docs/FLIGHT_RECORDER.md), [CRASH_CAPTURE](docs/CRASH_CAPTURE.md), [JOURNAL](docs/JOURNAL.md) |
 | Host tools | [HOST_TOOLS](docs/HOST_TOOLS.md) |
-| Quality | [TESTING](docs/TESTING.md), [CAPABILITIES](docs/CAPABILITIES.md), [KNOWN_LIMITATIONS](docs/KNOWN_LIMITATIONS.md), [ENGINEERING_REPORT](docs/ENGINEERING_REPORT.md) |
-| References | [SPECIFICATIONS](docs/SPECIFICATIONS.md), [PROVENANCE](docs/PROVENANCE.md) |
-| Development log and handover | [ENGINEERING_JOURNAL](docs/ENGINEERING_JOURNAL.md) |
+| Quality & qualification | [TESTING](docs/TESTING.md), [CAPABILITIES](docs/CAPABILITIES.md), [KNOWN_LIMITATIONS](docs/KNOWN_LIMITATIONS.md), [ENGINEERING_REPORT](docs/ENGINEERING_REPORT.md) |
+| Standards & contributing | [CODING_STANDARD](docs/CODING_STANDARD.md), [CONTRIBUTING](CONTRIBUTING.md), [AGENTS](AGENTS.md) |
+| References & provenance | [SPECIFICATIONS](docs/SPECIFICATIONS.md), [PROVENANCE](docs/PROVENANCE.md) |
+| Engineering log | [ENGINEERING_JOURNAL](docs/ENGINEERING_JOURNAL.md) |
 
 ## Licence
 
