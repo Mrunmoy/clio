@@ -51,7 +51,7 @@ clio::status write_stdout(void*, const char* text, std::size_t len) noexcept
 
 int main()
 {
-    alignas(4) static std::uint8_t ring_mem[4096];
+    alignas(8) static std::uint8_t ring_mem[4096];
     static char line_buf[256];
 
     std::uint64_t tick_counter = 0;
