@@ -814,7 +814,8 @@ int run_bursty(std::uint64_t ops, double seconds, unsigned producers, std::uint3
     stats_accum recovery_acc{};
     unsigned cycles_run = 0;
     const std::uint64_t burst_ops_per_cycle =
-        std::max<std::uint64_t>(producers * 500U, ops / k_default_cycles);
+        seconds > 0 ? std::max<std::uint64_t>(producers * 500U, 200'000U)
+                    : std::max<std::uint64_t>(producers * 500U, ops / k_default_cycles);
     const std::uint64_t recovery_per_prod = 24;
 
     while (!g_stop.load(std::memory_order_relaxed))
