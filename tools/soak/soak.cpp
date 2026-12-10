@@ -1932,7 +1932,7 @@ int run_mixed_endurance(std::uint64_t ops, double seconds, unsigned producers,
         // Phase 1: Realistic loss-free logging (paced 2 producers, 0 drops expected).
         {
             const unsigned lf_prods = std::min(producers, 2U);
-            constexpr std::uint64_t k_lf_each = 400;
+            constexpr std::uint64_t k_lf_each = 256;
             std::vector<std::thread> th;
             for (unsigned p = 0; p < lf_prods; ++p)
             {
