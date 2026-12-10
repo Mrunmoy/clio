@@ -12,8 +12,6 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
 </p>
 
-# Clio
-
 Embedded-first observability for C++20: structured and deferred binary logging, tracing,
 metrics, profiling, distributed trace context, a flight recorder that survives reset, crash
 capture, a power-loss-safe journal, RFC 5424 syslog, and drop-in routing for `printf`,
