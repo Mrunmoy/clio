@@ -134,6 +134,12 @@ struct lock_free_sync
             std::uint32_t next = 0;
             if (!compute(observed, next))
             {
+                const std::uint32_t fresh = head.load(std::memory_order_acquire);
+                if (fresh != observed)
+                {
+                    observed = fresh;
+                    continue;
+                }
                 return false;
             }
             if (head.compare_exchange_weak(observed, next, std::memory_order_acq_rel,
@@ -303,7 +309,8 @@ public:
             const std::uint32_t off = h & m_mask;
             pad = (off + need > m_cap) ? m_cap - off : 0U;
             const std::uint32_t used = h - t;
-            if (used + pad + need > limit)
+            if (used > m_cap ||
+                static_cast<std::uint64_t>(used) + pad + need > static_cast<std::uint64_t>(limit))
             {
                 return false;
             }

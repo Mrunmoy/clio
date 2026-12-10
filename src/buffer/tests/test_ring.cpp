@@ -914,3 +914,37 @@ TEST(Ring, FortyBitGenerationRolloverSkipsZeroAndRoundTripsHeader)
     EXPECT_EQ(header_len(pad_hdr), k_max_len);
     EXPECT_EQ(header_gen(pad_hdr), 0ULL);
 }
+
+TEST(Ring, StaleHeadOvertakenByTailRetriesInsteadOfFalseDrop)
+{
+    // Simulate another producer advancing head and consumer advancing tail past our initial
+    // observed head before compute() runs: h - t underflows > m_cap, compute() returns false,
+    // and cas_reserve() must reload head and succeed rather than falsely reporting no_space.
+    std::atomic<std::uint32_t> head{1000U};
+    std::uint32_t tail = 1000U;
+    std::uint32_t observed = 0;
+    int calls = 0;
+    const bool ok = clio::buffer::lock_free_sync::cas_reserve(
+        head, observed,
+        [&](std::uint32_t h, std::uint32_t& next) noexcept
+        {
+            ++calls;
+            if (calls == 1)
+            {
+                // Another producer + consumer advance head and tail past h.
+                head.store(1056U, std::memory_order_release);
+                tail = 1056U;
+            }
+            const std::uint32_t used = h - tail;
+            if (used > 4096U || used + 56U > 4096U)
+            {
+                return false;
+            }
+            next = h + 56U;
+            return true;
+        });
+    EXPECT_TRUE(ok);
+    EXPECT_EQ(calls, 2);
+    EXPECT_EQ(observed, 1056U);
+    EXPECT_EQ(head.load(std::memory_order_relaxed), 1112U);
+}
