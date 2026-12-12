@@ -223,7 +223,7 @@ Machines: `mps2-an385` (Cortex-M3), `mps2-an386` (Cortex-M4F), `mps2-an500` (Cor
 read), `microbit` (nRF51, Cortex-M0, ARMv6-M stub), `vexpress-a9` (Cortex-A9).
 
 ```
-$ OUT=build/agent-crash/qemu tests/qemu/crash/run.sh
+$ OUT=build/qemu-crash tests/qemu/crash/run.sh
 PASS an385-div0   PASS an385-mem   PASS an385-undef
 PASS an386-div0   PASS an386-mem   PASS an386-undef
 PASS an500-div0   PASS an500-mem   PASS an500-undef

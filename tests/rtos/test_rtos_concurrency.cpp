@@ -116,6 +116,7 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
     clio::trace::set_context_source(&ctx);
 
     std::atomic<bool> start{false};
+    std::atomic<std::uint32_t> ready_count{0};
     std::atomic<bool> producers_done{false};
     std::atomic<std::uint32_t> low_emitted{0};
     std::atomic<std::uint32_t> high_emitted{0};
@@ -123,6 +124,7 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
 
     constexpr std::uint32_t k_ops_per_task = 600U;
     constexpr std::uint32_t k_isr_bursts = 300U;
+    constexpr std::uint32_t k_total_threads = 6U; // 3 low + 1 high + 1 nested ISR + 1 consumer
 
     // 3 low-priority tasks + 1 high-priority task + 1 nested-ISR thread.
     std::vector<std::thread> producers;
@@ -134,6 +136,7 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
                 sim_rtos_context::tls_task_id = 100U + i;
                 sim_rtos_context::tls_core_id = static_cast<std::uint8_t>(i % 2U);
                 sim_rtos_context::tls_in_isr = false;
+                ready_count.fetch_add(1U, std::memory_order_release);
                 while (!start.load(std::memory_order_acquire))
                 {
                     std::this_thread::yield();
@@ -166,6 +169,7 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
             sim_rtos_context::tls_task_id = 200U;
             sim_rtos_context::tls_core_id = 0U;
             sim_rtos_context::tls_in_isr = false;
+            ready_count.fetch_add(1U, std::memory_order_release);
             while (!start.load(std::memory_order_acquire))
             {
                 std::this_thread::yield();
@@ -176,6 +180,16 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
                 {
                     high_emitted.fetch_add(1U, std::memory_order_relaxed);
                 }
+                else
+                {
+                    // On constrained-vCPU hosts, yield when the priority reserve is temporarily
+                    // full (shared with critical ISR bursts) so the consumer thread can drain.
+                    std::this_thread::yield();
+                }
+                if ((n % 32U) == 0U)
+                {
+                    std::this_thread::yield();
+                }
             }
         });
 
@@ -185,6 +199,7 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
         {
             sim_rtos_context::tls_task_id = 999U;
             sim_rtos_context::tls_core_id = 1U;
+            ready_count.fetch_add(1U, std::memory_order_release);
             while (!start.load(std::memory_order_acquire))
             {
                 std::this_thread::yield();
@@ -224,6 +239,7 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
     std::thread consumer(
         [&]()
         {
+            ready_count.fetch_add(1U, std::memory_order_release);
             for (;;)
             {
                 auto v = ring.peek();
@@ -259,6 +275,10 @@ TEST(RtosConcurrency, MixedPriorityTasksAndNestedIsrPreemption)
             }
         });
 
+    while (ready_count.load(std::memory_order_acquire) < k_total_threads)
+    {
+        std::this_thread::yield();
+    }
     start.store(true, std::memory_order_release);
     for (auto& t : producers)
     {

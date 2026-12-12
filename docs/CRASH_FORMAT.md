@@ -31,7 +31,7 @@ All little-endian. Fixed 16-byte header then TLV sections then a CRC32 trailer.
 
 TLV types:
 - 1 core registers: repeated (u8 register id, u64 value). Register ids per arch are defined in
-  docs/CRASH_FORMAT.md (written by the crash agent). armv7-m ids: 0-12 r0..r12, 13 sp (pre-exception
+  `docs/CRASH_FORMAT.md`. armv7-m ids: 0-12 r0..r12, 13 sp (pre-exception
   SP), 14 lr, 15 pc, 16 xpsr, 17 msp, 18 psp, 19 exc_return, 20 control, 21 primask, 22 basepri,
   23 faultmask. armv7-a: 0-12 r0..r12, 13 sp, 14 lr, 15 pc, 16 cpsr, 17 spsr. aarch64: 0-30 x0..x30,
   31 sp, 32 pc, 33 pstate, 34 esr_el1, 35 far_el1. x86_64/host: arch-specific, documented.
