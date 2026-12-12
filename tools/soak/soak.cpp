@@ -1914,7 +1914,6 @@ int run_mixed_endurance(std::uint64_t ops, double seconds, unsigned producers,
     stats_accum stall_acc{};
     stats_accum overload_acc{};
     std::uint64_t high_attempted = 0;
-    std::uint64_t low_attempted = 0;
     std::uint64_t aborts_verified = 0;
     std::uint64_t cycles = 0;
     std::uint64_t rss_min_kib = read_rss_kib();
@@ -2057,7 +2056,6 @@ int run_mixed_endurance(std::uint64_t ops, double seconds, unsigned producers,
             {
                 const std::uint64_t first = next_c[p];
                 next_c[p] += k_low_n;
-                low_attempted += k_low_n;
                 th.emplace_back(
                     [p, first, cycles]
                     {
