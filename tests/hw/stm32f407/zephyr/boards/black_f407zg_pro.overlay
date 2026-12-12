@@ -1,0 +1,38 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+ *
+ * Devicetree overlay adapting black_f407zg_pro (STM32F407ZGT6) to the
+ * FK407M2-ZGT6 board wiring: USART1 on PA9 (TX) / PA10 (RX) at 115200 bps
+ * as zephyr,console and user LED on PC13 (active-low).
+ */
+
+/ {
+	leds {
+		compatible = "gpio-leds";
+		fk407_led: led_pc13 {
+			gpios = <&gpioc 13 GPIO_ACTIVE_LOW>;
+			label = "User LED";
+		};
+	};
+
+	aliases {
+		led0 = &fk407_led;
+	};
+
+	chosen {
+		zephyr,console = &usart1;
+		zephyr,shell-uart = &usart1;
+	};
+};
+
+&usart1 {
+	pinctrl-0 = <&usart1_tx_pa9 &usart1_rx_pa10>;
+	pinctrl-names = "default";
+	current-speed = <115200>;
+	status = "okay";
+};
+
+&usart2 {
+	status = "disabled";
+};
