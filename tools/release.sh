@@ -96,6 +96,18 @@ project_version() {
     echo "${ver:-0.1.0}"
 }
 
+python_version() {
+    local ver
+    ver="$(sed -n 's/^__version__[[:space:]]*=[[:space:]]*"\([^"]*\)"$/\1/p' host/clio_tools/__init__.py | head -n 1 || true)"
+    echo "${ver}"
+}
+
+tag_core_version() {
+    local tag="$1"
+    local no_v="${tag#v}"
+    echo "${no_v%%[-+]*}"
+}
+
 resolve_next_version() {
     local latest
     # Filter to stable vX.Y.Z tags only so prereleases (e.g. v0.2.0-rc.1) never cause a skip.
@@ -175,12 +187,23 @@ cmd_check() {
         echo "[WARN] Current branch is '${branch}' (GitHub Releases publish from 'main')"
     fi
 
-    # 3. SemVer tag availability (local)
+    # 3. SemVer tag availability (local) & source version alignment
     if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
         echo "[FAIL] Tag '${tag}' already exists locally"
         failures=$((failures + 1))
     else
         echo "[PASS] SemVer tag '${tag}' is valid and available locally"
+    fi
+
+    local core_ver cmake_ver py_ver
+    core_ver="$(tag_core_version "${tag}")"
+    cmake_ver="$(project_version)"
+    py_ver="$(python_version)"
+    if [[ "${cmake_ver}" == "${core_ver}" && "${py_ver}" == "${core_ver}" ]]; then
+        echo "[PASS] Source versions match ${tag} (CMake=${cmake_ver}, Python=${py_ver})"
+    else
+        echo "[FAIL] Version mismatch for ${tag}: expected ${core_ver}, got CMake=${cmake_ver}, Python=${py_ver}"
+        failures=$((failures + 1))
     fi
 
     # 4. Zero TSan suppressions
@@ -329,6 +352,16 @@ cmd_package() {
         tag="$(resolve_next_version)"
     fi
 
+    local core_ver cmake_ver py_ver
+    core_ver="$(tag_core_version "${tag}")"
+    cmake_ver="$(project_version)"
+    py_ver="$(python_version)"
+    if [[ "${cmake_ver}" != "${core_ver}" || "${py_ver}" != "${core_ver}" ]]; then
+        echo "Error: release tag ${tag} (core ${core_ver}) does not match source versions (CMake=${cmake_ver}, Python=${py_ver})." >&2
+        echo "Update CMakeLists.txt and host/clio_tools/__init__.py before packaging ${tag}." >&2
+        exit 1
+    fi
+
     local req_tools=(cmake ninja python3 arm-none-eabi-g++ arm-none-eabi-nm arm-none-eabi-size)
     if [[ "${require_aarch64}" == "true" ]]; then
         if command -v aarch64-unknown-linux-gnu-g++ >/dev/null 2>&1; then
@@ -359,6 +392,7 @@ cmd_package() {
     cp build/release-pkg/footprint-x86_64.md "dist/clio-${tag}-footprint-x86_64.md"
 
     cmake --install "${x86_build}" --prefix "${x86_stage}"
+    grep -Fq "set(PACKAGE_VERSION \"${core_ver}\")" "${x86_stage}/lib/cmake/clio/clioConfigVersion.cmake"
     cmake -S tests/package_consumer -B build/release-pkg/consumer-x86_64 -G Ninja \
         -DCMAKE_PREFIX_PATH="${ROOT_DIR}/${x86_stage}"
     cmake --build build/release-pkg/consumer-x86_64 -j "${JOBS}"
@@ -382,6 +416,7 @@ cmd_package() {
     cp build/release-pkg/footprint-arm-cortex-m4.md "dist/clio-${tag}-footprint-arm-cortex-m4.md"
 
     cmake --install "${m4_build}" --prefix "${m4_stage}"
+    grep -Fq "set(PACKAGE_VERSION \"${core_ver}\")" "${m4_stage}/lib/cmake/clio/clioConfigVersion.cmake"
     cp LICENSE README.md build/release-pkg/footprint-arm-cortex-m4.md "${m4_stage}/"
     local pkg_m4="clio-${tag}-arm-cortex-m4"
     tar -C "${m4_stage}" -czf "dist/${pkg_m4}.tar.gz" --transform "s,^\.,${pkg_m4}," .
@@ -397,6 +432,7 @@ cmd_package() {
             -DCLIO_BUILD_EXAMPLES=OFF
         cmake --build "${a64_build}" -j "${JOBS}"
         cmake --install "${a64_build}" --prefix "${a64_stage}"
+        grep -Fq "set(PACKAGE_VERSION \"${core_ver}\")" "${a64_stage}/lib/cmake/clio/clioConfigVersion.cmake"
         cp LICENSE README.md "${a64_stage}/"
         local pkg_a64="clio-${tag}-linux-aarch64"
         tar -C "${a64_stage}" -czf "dist/${pkg_a64}.tar.gz" --transform "s,^\.,${pkg_a64}," .
@@ -408,8 +444,15 @@ cmd_package() {
     fi
 
     # 4. Host Python wheel & sdist
-    if [[ -f host/pyproject.toml ]] && python3 -m build --version >/dev/null 2>&1; then
-        python3 -m build --outdir dist host
+    if [[ -f host/pyproject.toml ]] && (cd host && python3 -m build --version >/dev/null 2>&1); then
+        (cd host && python3 -m build --outdir "${ROOT_DIR}/dist")
+        local expected_whl="dist/clio_tools-${core_ver}-py3-none-any.whl"
+        local expected_sdist="dist/clio_tools-${core_ver}.tar.gz"
+        if [[ ! -f "${expected_whl}" || ! -f "${expected_sdist}" ]]; then
+            echo "Error: expected Python artifacts ${expected_whl} and ${expected_sdist} for ${tag}." >&2
+            ls -la dist/ >&2
+            exit 1
+        fi
     else
         echo "[release] Note: python3 -m build not available; skipping host Python wheel/sdist."
     fi

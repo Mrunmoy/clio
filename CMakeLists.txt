@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(clio
-    VERSION 0.1.0
+    VERSION 0.1.2
     DESCRIPTION "Embedded-first C++20 observability: logging, tracing, metrics, profiling, flight recording and crash diagnostics"
     LANGUAGES C CXX ASM)
 

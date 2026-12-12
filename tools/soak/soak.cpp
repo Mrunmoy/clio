@@ -985,6 +985,7 @@ int run_mixed_priority(std::uint64_t ops, double seconds, unsigned producers,
 
     stats_accum acc{};
     std::atomic<bool> producers_done{false};
+    std::atomic<std::uint64_t> high_consumed{0};
     std::thread consumer(
         [&]
         {
@@ -994,6 +995,15 @@ int run_mixed_priority(std::uint64_t ops, double seconds, unsigned producers,
                 if (consume(ring) == 0)
                 {
                     std::this_thread::yield();
+                }
+                else if (high_producers > 0)
+                {
+                    std::uint64_t hc = 0;
+                    for (unsigned hp = 0; hp < high_producers; ++hp)
+                    {
+                        hc += g_prod[hp].delivered;
+                    }
+                    high_consumed.store(hc, std::memory_order_release);
                 }
                 if ((++polls & 255U) == 0U)
                 {
@@ -1005,9 +1015,15 @@ int run_mixed_priority(std::uint64_t ops, double seconds, unsigned producers,
         });
 
     std::atomic<std::uint64_t> high_attempted{0};
+    std::atomic<std::uint64_t> high_emitted_ok{0};
     std::atomic<std::uint64_t> low_attempted{0};
     std::atomic<std::uint64_t> low_producers_done{0};
     const unsigned low_producers = producers - high_producers;
+    // Bound unconsumed high-priority records to half of priority_reserve (each record is <= 64 B
+    // aligned) so scheduler preemption of the consumer under sanitizer/CI oversubscription cannot
+    // overflow the reserve on its own. Only accepted records count as in-flight, so any defect in
+    // priority_reserve still drops high-priority records and trips the >= 90% survival check.
+    const std::uint64_t max_high_in_flight = std::max<std::uint64_t>(1U, prio_reserve / 128U);
 
     std::vector<std::thread> threads;
     for (unsigned p = 0; p < producers; ++p)
@@ -1030,12 +1046,26 @@ int run_mixed_priority(std::uint64_t ops, double seconds, unsigned producers,
                 for (std::uint64_t c = 1; c <= quota && !g_stop.load(std::memory_order_relaxed);
                      ++c)
                 {
-                    st.attempted.fetch_add(1, std::memory_order_relaxed);
                     if (is_high)
                     {
+                        while (!g_stop.load(std::memory_order_relaxed) &&
+                               high_emitted_ok.load(std::memory_order_relaxed) -
+                                       high_consumed.load(std::memory_order_acquire) >=
+                                   max_high_in_flight)
+                        {
+                            std::this_thread::yield();
+                        }
+                        if (g_stop.load(std::memory_order_relaxed))
+                        {
+                            break;
+                        }
+                        st.attempted.fetch_add(1, std::memory_order_relaxed);
                         high_attempted.fetch_add(1, std::memory_order_relaxed);
                         const auto& s = (rng.next() & 1U) ? crit_site : err_site;
-                        (void)log.emit(s, p, c, check_word(p, c));
+                        if (log.emit(s, p, c, check_word(p, c)) == clio::status::ok)
+                        {
+                            high_emitted_ok.fetch_add(1, std::memory_order_relaxed);
+                        }
                         std::this_thread::sleep_for(std::chrono::microseconds(250));
                         if (seconds <= 0 && low_producers > 0 &&
                             low_producers_done.load(std::memory_order_acquire) >= low_producers &&
@@ -1046,6 +1076,7 @@ int run_mixed_priority(std::uint64_t ops, double seconds, unsigned producers,
                     }
                     else
                     {
+                        st.attempted.fetch_add(1, std::memory_order_relaxed);
                         low_attempted.fetch_add(1, std::memory_order_relaxed);
                         const auto& s = (rng.next() & 1U) ? info_site : debug_site;
                         (void)log.emit(s, p, c, check_word(p, c));

@@ -1,6 +1,6 @@
 # Known limitations
 
-Status as of 2026-12-12 (version 0.1.0, unreleased). Each item says what is affected and what
+Status as of 2026-12-12 (version 0.1.2). Each item says what is affected and what
 to do about it. The engineering journal (ENGINEERING_JOURNAL.md) has the history.
 
 ## Validation scope

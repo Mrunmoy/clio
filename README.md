@@ -22,10 +22,10 @@ The core requires no OS, heap, exceptions, or RTTI. All buffers are caller-owned
 Compiled-out instrumentation evaluates no arguments, emits no strings or dictionary entries,
 and produces object code identical to an uninstrumented build ([proof](docs/ELIMINATION.md)).
 
-> **Qualification status (v0.1.0):**
+> **Qualification status (v0.1.2):**
 > - **Physical silicon qualification (STM32F407ZGT6 @ 168 MHz, FK407M2-ZGT6):** Verified across bare-metal, FreeRTOS V10.3.1 (`ARM_CM4F`), Eclipse ThreadX (`cortex_m4/gnu`), and Zephyr v4.4 (`black_f407zg_pro` overlay), including nested hardware timer ISRs, DMA2 Stream 7 UART binary transport decoded by `clio_tools.wire`, DWT cycle benchmarks, and an 8-hour continuous physical mixed-diagnostics endurance run (`1.69B` ops, `14.35M` nested ISRs, `7,680/7,680` host-decoded binary records, `0` failures).
 > - **QEMU target emulation:** Verified on emulated Cortex-M0, M3, M4, M7, and Cortex-A9 (crash capture, ARMv6-M atomics, M4 acceptance, RTOS runtime).
-> - **Host & endurance qualification:** 454 C++ CTest cases (GCC, Clang, ASan/UBSan, TSan with 0 suppressions), 217 Python pytest cases, and an 8-hour host mixed-workload endurance run (`188.0B` ops, `0` failures).
+> - **Host & endurance qualification:** 455 C++ CTest cases (GCC, Clang, ASan/UBSan, TSan with 0 suppressions), 218 Python pytest cases, and an 8-hour host mixed-workload endurance run (`188.0B` ops, `0` failures).
 >
 > See [Known limitations](docs/KNOWN_LIMITATIONS.md) and the [capability matrix](docs/CAPABILITIES.md).
 

@@ -2,7 +2,7 @@
 
 | Layer | What | How to run |
 |---|---|---|
-| Unit and integration (C++) | 454 GoogleTest cases across all modules, including ABA/recovery tests, stale-head race regression, journal 32-bit wraparound & power-cut simulation, real POSIX signals for crash capture, and RTOS adapter/concurrency tests | `tools/build.sh debug` |
+| Unit and integration (C++) | 455 GoogleTest/CTest cases across all modules, including ABA/recovery tests, stale-head race regression, journal 32-bit wraparound & power-cut simulation, real POSIX signals for crash capture, and RTOS adapter/concurrency tests | `tools/build.sh debug` |
 | Sanitizers | ASan + UBSan, ThreadSanitizer (**zero** suppressions in `tests/tsan.supp`) | `tools/build.sh sanitizers tsan` |
 | Second compiler | Clang | `tools/build.sh clang` |
 | Other architecture | Linux AArch64, all tests under `qemu-aarch64` user mode | `tools/build.sh arm64` |
@@ -14,7 +14,7 @@
 | End-to-end acceptance | Firmware on emulated Cortex-M4: `printf`, `std::clog`, `syslog`, Clio macros, per-module elimination, runtime filtering, forced loss with reconciliation, footprint; built full and `release-silent` | `examples/qemu_acceptance/run.sh` |
 | Compile-time elimination | Baseline vs six configurations, GCC/Clang/`arm-none-eabi`, code identity and argument evaluation (CTest `clio_elimination`) | `python3 tests/elimination/check.py` |
 | Interoperability | RFC 5424 messages accepted by a real `rsyslogd` (CTest `clio_syslog_rsyslog_interop`) | part of host tests |
-| Host tools | 217+ pytest tests incl. Hypothesis property tests, `clio flight`/`clio journal`/`clio crash --format json`, Perfetto TraceProcessor, `babeltrace2`, `opentelemetry-proto` validation | `cd host && python3 -m pytest` |
+| Host tools | 218 pytest tests incl. Hypothesis property tests, version-sync check, `clio flight`/`clio journal`/`clio crash --format json`, Perfetto TraceProcessor, `babeltrace2`, `opentelemetry-proto` validation | `cd host && python3 -m pytest` |
 | Fuzzing | libFuzzer: frame/record, syslog, W3C trace context, flight-recorder region, journal mount, crash record; atheris harnesses for the Python decoders (`fuzz/host`) | `tools/fuzz.sh <seconds> <parallel>` |
 | Soak / realistic workloads | Single-logger multi-producer integrity soak (`--seed` deterministic PRNG) across `overload`, `loss-free`, `bursty`, `mixed-priority`, `stalled-consumer`, and `multi-subsystem` modes | `tools/soak.sh <ops> <seconds> [workload]` |
 | Packaging | Install, then `find_package(clio)` from a separate project | `tools/package.sh` |
