@@ -23,10 +23,9 @@ Compiled-out instrumentation evaluates no arguments, emits no strings or diction
 and produces object code identical to an uninstrumented build ([proof](docs/ELIMINATION.md)).
 
 > **Qualification status (v0.1.0):**
-> - **Physical hardware qualification:** None yet. No tests have been executed on physical silicon.
-> - **QEMU target emulation:** Verified on emulated Cortex-M0, M3, M4, M7, and Cortex-A9.
-> - **Real RTOS runtime qualification:** Verified on FreeRTOS (`mps2-an385`), Zephyr (`qemu_cortex_m3`), and Eclipse ThreadX (Linux simulator).
-> - **Host micro-benchmarks:** Indicative x86-64 measurements only, not target cycle counts.
+> - **Physical silicon qualification (STM32F407ZGT6 @ 168 MHz, FK407M2-ZGT6):** Verified across bare-metal, FreeRTOS V10.3.1 (`ARM_CM4F`), Eclipse ThreadX (`cortex_m4/gnu`), and Zephyr v4.4 (`black_f407zg_pro` overlay), including nested hardware timer ISRs, DMA2 Stream 7 UART binary transport decoded by `clio_tools.wire`, DWT cycle benchmarks, and an 8-hour continuous physical mixed-diagnostics endurance run (`1.69B` ops, `14.35M` nested ISRs, `7,680/7,680` host-decoded binary records, `0` failures).
+> - **QEMU target emulation:** Verified on emulated Cortex-M0, M3, M4, M7, and Cortex-A9 (crash capture, ARMv6-M atomics, M4 acceptance, RTOS runtime).
+> - **Host & endurance qualification:** 454 C++ CTest cases (GCC, Clang, ASan/UBSan, TSan with 0 suppressions), 217 Python pytest cases, and an 8-hour host mixed-workload endurance run (`188.0B` ops, `0` failures).
 >
 > See [Known limitations](docs/KNOWN_LIMITATIONS.md) and the [capability matrix](docs/CAPABILITIES.md).
 
@@ -174,11 +173,11 @@ tests/rtos/runtime/run.sh        # FreeRTOS, ThreadX, and Zephyr real RTOS runti
 
 | Environment | Scope | Evidence |
 |---|---|---|
-| **Physical hardware** | **Not yet tested** | No physical silicon has been qualified yet |
-| **Host (x86-64, AArch64)** | Unit, integration, sanitizers, fuzz, soak, host CLI | ~437 C++ CTest cases (GCC, Clang, ASan+UBSan, TSan with **0** suppressions in `tests/tsan.supp`), 217+ Python pytest cases (Perfetto TraceProcessor, `babeltrace2`, `opentelemetry-proto`), 6 libFuzzer targets + Python fuzzers, multi-workload integrity soak |
+| **Physical silicon (STM32F407ZGT6)** | Bare-metal, FreeRTOS, ThreadX, Zephyr, DMA2 UART, DWT benchmarks, 8h endurance | FK407M2-ZGT6 @ 168 MHz (`tests/hw/stm32f407/`): all 4 kernels PASS (`0` heap symbols in native/FreeRTOS/ThreadX, `0` wire/CRC errors decoded by `clio_tools.wire`); 8h physical endurance PASS (`1,690,360,077` ops, `14,347,804` nested ISRs, `7,680/7,680` host-decoded binary records, `0` failures) |
+| **Host (x86-64, AArch64)** | Unit, integration, sanitizers, fuzz, 8h soak, host CLI | 454 C++ CTest cases (GCC, Clang, ASan+UBSan, TSan with **0** suppressions in `tests/tsan.supp`), 217+ Python pytest cases (Perfetto TraceProcessor, `babeltrace2`, `opentelemetry-proto`), 6 libFuzzer targets + Python fuzzers, 8h mixed-workload soak (`188.0B` ops, `0` failures) |
 | **QEMU target emulation** | Fault capture, ARMv6-M concurrency, M4 acceptance | 12/12 crash capture cases (Cortex-M3/M4/M7 + Cortex-A9), ARMv6-M SysTick+main concurrency (`microbit`), Cortex-M4 full vs `release-silent` acceptance |
-| **RTOS runtime / simulation** | Preemptive tasks, ISRs, trace hooks, flight recorder | FreeRTOS (`mps2-an385`), Zephyr (`qemu_cortex_m3`), Eclipse ThreadX (Linux simulator) |
-| **Host micro-benchmarks** | Indicative throughput/latency | x86-64 Release numbers in [ENGINEERING_REPORT.md](docs/ENGINEERING_REPORT.md) (not target cycle counts) |
+| **RTOS runtime / emulation** | Preemptive tasks, ISRs, trace hooks, flight recorder | Physical STM32F407ZGT6 (FreeRTOS, ThreadX, Zephyr) + QEMU (`mps2-an385`, `qemu_cortex_m3`) and ThreadX Linux simulator |
+| **Benchmarks** | Silicon DWT cycles + host micro-benchmarks | Physical STM32F407ZGT6 @ 168 MHz DWT (`clio::logger::emit` avg `2,186 cyc` / `13.01 us`, `65.8k rec/s`, PRIMASK 64-bit CAS `73 cyc` / `434 ns`, DMA2 USART1 `11,481 B/s`) + x86-64 host numbers in [ENGINEERING_REPORT.md](docs/ENGINEERING_REPORT.md) |
 
 ## Documentation
 

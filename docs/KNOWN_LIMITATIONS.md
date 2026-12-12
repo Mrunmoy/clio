@@ -1,16 +1,21 @@
 # Known limitations
 
-Status as of 2026-12-08 (version 0.1.0, unreleased). Each item says what is affected and what
+Status as of 2026-12-12 (version 0.1.0, unreleased). Each item says what is affected and what
 to do about it. The engineering journal (ENGINEERING_JOURNAL.md) has the history.
 
 ## Validation scope
 
-- **No physical hardware has been tested.** All target results come from QEMU system
-  emulation (`mps2-an385`/`an386`/`an500` for Cortex-M3/M4/M7, `microbit` for Cortex-M0,
-  `lm3s6965evb` for Zephyr `qemu_cortex_m3`, `vexpress-a9` for Cortex-A9), ThreadX Linux
-  simulator, and `qemu-aarch64` user mode. Emulation does not model caches, bus faults on real
-  memory maps, timing, flash behaviour or multi-core coherence. Treat target support as
-  "emulation-validated".
+- **Physical silicon qualification covers STM32F407ZGT6 (Cortex-M4F @ 168 MHz) only.**
+  Bare-metal, FreeRTOS V10.3.1 (`ARM_CM4F`), Eclipse ThreadX (`cortex_m4/gnu`), and Zephyr v4.4
+  (`black_f407zg_pro` + FK407 overlay) are qualified on physical FK407M2-ZGT6 silicon
+  (`tests/hw/stm32f407/`), including nested hardware timer ISRs (`TIM2`/`TIM3`), DMA2 Stream 7
+  USART1 binary record transport decoded by `clio_tools.wire`, DWT cycle benchmarks, and a
+  continuous 8-hour physical mixed-diagnostics endurance campaign (`1,690,360,077` operations,
+  `14,347,804` nested ISRs, `7,680/7,680` host-decoded binary records, `0` failures).
+  All other embedded targets (Cortex-M0/M0+, M3, M7, Cortex-A9, and Linux AArch64) remain
+  QEMU-emulated (`mps2-an385`/`an386`/`an500`, `microbit`, `lm3s6965evb`, `vexpress-a9`,
+  `qemu-aarch64`), which does not model real caches, bus faults on physical memory maps, flash
+  timing, or multi-core coherence.
 - **Cortex-A9 crash capture** is verified end to end on QEMU `vexpress-a9` (emulated) for
   undefined instruction, data abort and prefetch abort. The data abort is an alignment fault,
   because QEMU's `vexpress-a9` does not abort accesses to unmapped addresses; external aborts
@@ -20,12 +25,17 @@ to do about it. The engineering journal (ENGINEERING_JOURNAL.md) has the history
 - **Cortex-M0/M0+ (ARMv6-M)**: logging through the ring is verified on an emulated Cortex-M0
   (QEMU `microbit`, `tests/qemu/armv6m/run.sh`) with an interrupt producer preempting the main
   producer. Tracing, metrics and crash capture have not been run on ARMv6-M.
-- **Endurance**: an 8-hour commit-pinned overload soak completed on `3fd0138b1bb0`
-  (286,610,726,055 operations, 287 epochs, 53,516,577,460 delivered, 233,094,148,595 dropped
-  [81.33% intentional overload], 0 integrity failures). Current `tools/soak` runs a single
-  persistent logger without reconstruction (via `take_stats()` / `CLIO_STATS_64BIT`), consumes
-  `--seed` deterministically, and qualifies `overload`, `loss-free`, `bursty`, `mixed-priority`,
-  `stalled-consumer`, and `multi-subsystem` workloads.
+- **Endurance**: three commit-pinned 8-hour endurance campaigns have completed with `0` integrity
+  failures:
+  - Physical STM32F407ZGT6 (`d09d34ba1a90`, 168 MHz, bare-metal + nested `TIM2`/`TIM3` ISRs +
+    DMA2 Stream 7 stall/recovery): `1,690,360,077` operations, `946,401,634` delivered,
+    `743,958,443` controlled overload drops, `0` unexpected drops, `14,347,804` nested ISRs,
+    `15,139,952/15,139,952` high-priority survival, `7,680/7,680` host-decoded binary records.
+  - Host x86-64 mixed-workload (`39ab6694a02e`, single persistent logger, 4 producers):
+    `188,017,685,720` operations, `26,678,473,041` delivered, `0` drops in loss-free and recovery
+    phases, `32,028,224/32,028,224` high-priority survival, `0` integrity failures.
+  - Historical host x86-64 sustained-overload (`3fd0138b1bb0`): `286,610,726,055` operations,
+    `287` epochs, `0` integrity failures.
 
 ## Functional limitations
 

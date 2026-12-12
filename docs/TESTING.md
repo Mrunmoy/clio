@@ -2,12 +2,13 @@
 
 | Layer | What | How to run |
 |---|---|---|
-| Unit and integration (C++) | ~440 GoogleTest cases across all modules, including ABA/recovery tests, journal 32-bit wraparound & power-cut simulation, real POSIX signals for crash capture, and RTOS adapter/concurrency tests | `tools/build.sh host-debug` |
-| Sanitizers | ASan + UBSan, ThreadSanitizer (**zero** suppressions in `tests/tsan.supp`) | `tools/build.sh host-sanitizers host-tsan` |
-| Second compiler | Clang | `tools/build.sh host-clang` |
-| Other architecture | Linux AArch64, all tests under `qemu-aarch64` user mode | `tools/build.sh aarch64-linux` |
-| Embedded builds & checks | Cortex-M0+/M3/M4/M7/A9 libraries with `arm-none-eabi`, plus `clio_verify_no_alloc` and `clio_report_footprint` | `tools/build.sh --no-test arm-cortex-m4` |
-| Real RTOS runtime qualification | Actual FreeRTOS (ARM Cortex-M3 QEMU `mps2-an385`), Eclipse ThreadX (Linux simulator), and Zephyr (`qemu_cortex_m3`) exercising mixed-priority tasks, hardware/timer ISRs, `mpsc_ring`, `logger`, `trace::hooks`, and `flight_recorder` | `tests/rtos/runtime/run.sh` |
+| Unit and integration (C++) | 454 GoogleTest cases across all modules, including ABA/recovery tests, stale-head race regression, journal 32-bit wraparound & power-cut simulation, real POSIX signals for crash capture, and RTOS adapter/concurrency tests | `tools/build.sh debug` |
+| Sanitizers | ASan + UBSan, ThreadSanitizer (**zero** suppressions in `tests/tsan.supp`) | `tools/build.sh sanitizers tsan` |
+| Second compiler | Clang | `tools/build.sh clang` |
+| Other architecture | Linux AArch64, all tests under `qemu-aarch64` user mode | `tools/build.sh arm64` |
+| Embedded builds & checks | Cortex-M0+/M3/M4/M7/A9 libraries with `arm-none-eabi`, plus `clio_verify_no_alloc` and `clio_report_footprint` | `tools/build.sh arm` |
+| Physical silicon qualification (STM32F407ZGT6) | Bare-metal, FreeRTOS V10.3.1, Eclipse ThreadX, and Zephyr v4.4 on FK407M2-ZGT6 @ 168 MHz (nested `TIM2`/`TIM3` ISRs, DMA2 Stream 7 USART1 binary frames decoded by `clio_tools.wire`, DWT cycle benchmarks, and 8-hour physical endurance) | `tests/hw/stm32f407/flash_and_run.sh` |
+| Real RTOS runtime qualification (emulated/sim) | Actual FreeRTOS (ARM Cortex-M3 QEMU `mps2-an385`), Eclipse ThreadX (Linux simulator), and Zephyr (`qemu_cortex_m3`) exercising mixed-priority tasks, hardware/timer ISRs, `mpsc_ring`, `logger`, `trace::hooks`, and `flight_recorder` | `tests/rtos/runtime/run.sh` |
 | Crash capture on emulated targets | Divide-by-zero, precise bus fault, undefined instruction on QEMU `mps2-an385`/`an386`/`an500` (M3/M4/M7), and undefined instruction, alignment data abort, BKPT prefetch abort on `vexpress-a9` (Cortex-A9); record extracted from UART, decoded and symbolicated by the host tool | `tests/qemu/crash/run.sh` |
 | ARMv6-M concurrency on an emulated target | Cortex-M0 (QEMU `microbit`): main loop and SysTick interrupt log into one ring through the interrupt-masking atomics; every record verified, exact accounting, no LDREX/STREX in the image | `tests/qemu/armv6m/run.sh` |
 | End-to-end acceptance | Firmware on emulated Cortex-M4: `printf`, `std::clog`, `syslog`, Clio macros, per-module elimination, runtime filtering, forced loss with reconciliation, footprint; built full and `release-silent` | `examples/qemu_acceptance/run.sh` |
