@@ -35,7 +35,7 @@ aarch64-linux-gnu-g++, qemu-system-arm, qemu-aarch64, Python 3.13, rsyslogd.
 
 Done and pushed:
 - Core, wire format v1, MPSC ring, logger, per-module compile-time configuration, profiles.
-- All workstream modules integrated; 363 CTest tests pass on host-debug (GCC) and host-clang;
+- All core modules integrated; 363 CTest tests pass on host-debug (GCC) and host-clang;
   206 host-tool pytest tests pass.
 - QEMU (emulated, not hardware) fault capture on Cortex-M3/M4/M7: 9/9.
 - QEMU acceptance demo: full and release-silent builds pass, loss accounting reconciles.

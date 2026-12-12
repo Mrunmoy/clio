@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <sched.h>
+#include <time.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
 #endif
@@ -45,6 +46,17 @@ std::uintptr_t current_thread_token() noexcept
     return static_cast<std::uintptr_t>(::getpid());
 }
 
+std::uint64_t monotonic_ns() noexcept
+{
+    struct timespec ts = {};
+    if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL +
+           static_cast<std::uint64_t>(ts.tv_nsec);
+}
+
 void on_signal(int sig, siginfo_t* info, void* uc)
 {
     const int saved_errno = errno;
@@ -65,7 +77,12 @@ void on_signal(int sig, siginfo_t* info, void* uc)
         bool have_slot = false;
         // Serialize concurrent crashes from different threads onto the same core slot while
         // allowing same-thread nested signals to re-enter handle_fault() as depth 1.
-        for (unsigned attempt = 0; attempt < 10000U; ++attempt)
+        // Use a real wall-clock budget (500 ms) with async-signal-safe clock_gettime() and
+        // nanosleep() so contention or sanitizer overhead on the owning thread cannot exhaust a
+        // pure sched_yield() spin count in sub-millisecond time.
+        constexpr std::uint64_t k_wait_budget_ns = 500000000ULL;
+        const std::uint64_t start_ns = monotonic_ns();
+        for (unsigned attempt = 0; attempt < 5000U; ++attempt)
         {
             std::uintptr_t expected = 0;
             if (g.owner.compare_exchange_strong(expected, me, std::memory_order_acq_rel,
@@ -75,7 +92,19 @@ void on_signal(int sig, siginfo_t* info, void* uc)
                 have_slot = true;
                 break;
             }
-            ::sched_yield();
+            if (attempt < 64U)
+            {
+                ::sched_yield();
+            }
+            else
+            {
+                if (start_ns != 0U && (monotonic_ns() - start_ns) >= k_wait_budget_ns)
+                {
+                    break;
+                }
+                const struct timespec pause = {0, 100000L}; // 100 us (async-signal-safe)
+                (void)::nanosleep(&pause, nullptr);
+            }
         }
         if (have_slot)
         {

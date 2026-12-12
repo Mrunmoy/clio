@@ -176,4 +176,4 @@ and durable records that every returned record is byte-identical to a submitted 
 incomplete), order and sequences are strictly increasing, the newest G durable records are all
 present (G derived from geometry only: `(blocks - 2) * floor((erase_size - header) /
 max_footprint) - 1`), and that the journal appends again and survives another remount. Counts from
-the last run are listed in the agent report and printed by the tests (`[ campaign ]` lines).
+the last run are printed by the tests (`[ campaign ]` lines).

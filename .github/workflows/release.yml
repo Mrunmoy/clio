@@ -43,6 +43,8 @@ jobs:
     outputs:
       should_release: ${{ steps.check.outputs.should_release }}
       release_sha: ${{ steps.check.outputs.release_sha }}
+      ci_run_id: ${{ steps.check.outputs.ci_run_id }}
+      ci_run_url: ${{ steps.check.outputs.ci_run_url }}
     steps:
       - name: Verify main branch, PR merge (for automatic runs), and successful CI on exact commit
         id: check
@@ -85,11 +87,10 @@ jobs:
           # Mandatory CI gate for BOTH workflow_run and workflow_dispatch:
           # verify ci.yml completed with conclusion == success from a main-branch push
           # for the exact selected TARGET_SHA.
-          CI_SUCCESS_COUNT="$(gh api \
+          CI_RUN_JSON="$(gh api \
             "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&branch=main&event=push&status=completed&per_page=20" \
-            --jq "[.workflow_runs[] | select(.head_sha == \"${TARGET_SHA}\" and .head_branch == \"main\" and .event == \"push\" and .status == \"completed\" and .conclusion == \"success\")] | length")"
-          echo "Completed successful main-branch push ci.yml runs for ${TARGET_SHA}: ${CI_SUCCESS_COUNT}"
-          if [[ "${CI_SUCCESS_COUNT}" -lt 1 ]]; then
+            --jq "[.workflow_runs[] | select(.head_sha == \"${TARGET_SHA}\" and .head_branch == \"main\" and .event == \"push\" and .status == \"completed\" and .conclusion == \"success\")][0] // empty")"
+          if [[ -z "${CI_RUN_JSON}" ]]; then
             echo "should_release=false" >> "${GITHUB_OUTPUT}"
             if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
               echo "Error: refusing manual release for ${TARGET_SHA}; no completed successful main-branch push ci.yml run found for this exact commit." >&2
@@ -99,8 +100,13 @@ jobs:
             exit 0
           fi
 
+          CI_RUN_ID="$(printf '%s' "${CI_RUN_JSON}" | jq -r '.id')"
+          CI_RUN_URL="$(printf '%s' "${CI_RUN_JSON}" | jq -r '.html_url')"
+          echo "Verified successful main-branch push ci.yml run ${CI_RUN_ID} (${CI_RUN_URL}) for ${TARGET_SHA}."
           echo "should_release=true" >> "${GITHUB_OUTPUT}"
           echo "release_sha=${TARGET_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "ci_run_id=${CI_RUN_ID}" >> "${GITHUB_OUTPUT}"
+          echo "ci_run_url=${CI_RUN_URL}" >> "${GITHUB_OUTPUT}"
           echo "Release approved for ${TARGET_SHA} (event=${EVENT_NAME})."
 
   release:
@@ -110,6 +116,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout exact release commit
         uses: actions/checkout@v4
@@ -146,10 +154,91 @@ jobs:
       - name: Build, verify no-alloc, report footprint, and package release artifacts
         env:
           TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_SHA: ${{ needs.check-trigger.outputs.release_sha }}
+          CI_RUN_ID: ${{ needs.check-trigger.outputs.ci_run_id }}
+          CI_RUN_URL: ${{ needs.check-trigger.outputs.ci_run_url }}
         run: |
           set -euo pipefail
           ./tools/release.sh package "${TAG}" --require-aarch64
           test -s dist/SHA256SUMS.txt
+
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, pathlib, platform, subprocess
+
+          def cmd_first_line(args):
+              try:
+                  out = subprocess.check_output(args, text=True, stderr=subprocess.STDOUT)
+                  return out.splitlines()[0].strip() if out.splitlines() else "unknown"
+              except Exception:
+                  return "unavailable"
+
+          dist = pathlib.Path("dist")
+          tag = os.environ["TAG"]
+          artifacts = []
+          for p in sorted(dist.iterdir()):
+              if p.name in ("SHA256SUMS.txt", f"clio-{tag}-provenance.json") or not p.is_file():
+                  continue
+              h = hashlib.sha256(p.read_bytes()).hexdigest()
+              artifacts.append({"name": p.name, "size_bytes": p.stat().st_size, "sha256": h})
+
+          prov = {
+              "schema_version": "1",
+              "project": "clio",
+              "version": tag,
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "source_commit_sha": os.environ["RELEASE_SHA"],
+              "generated_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "ci_verification": {
+                  "workflow": "ci.yml",
+                  "run_id": os.environ["CI_RUN_ID"],
+                  "run_url": os.environ["CI_RUN_URL"],
+              },
+              "release_workflow": {
+                  "workflow": "release.yml",
+                  "run_id": os.environ["GITHUB_RUN_ID"],
+                  "run_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+              },
+              "runner": {
+                  "os": platform.platform(),
+                  "arch": platform.machine(),
+              },
+              "toolchains": {
+                  "host_cxx": cmd_first_line(["g++", "--version"]),
+                  "arm_none_eabi_cxx": cmd_first_line(["arm-none-eabi-g++", "--version"]),
+                  "aarch64_linux_cxx": cmd_first_line(["aarch64-linux-gnu-g++", "--version"]),
+                  "cmake": cmd_first_line(["cmake", "--version"]),
+                  "python": cmd_first_line(["python3", "--version"]),
+              },
+              "build_configuration": {
+                  "linux_x86_64": "Release, CLIO_BUILD_TESTS=OFF, clio_verify_no_alloc",
+                  "arm_cortex_m4": "MinSizeRel, CLIO_BUILD_TESTS=OFF, CLIO_CORTEXM_ATOMIC64=ON, clio_verify_no_alloc",
+                  "linux_aarch64": "Release, CLIO_BUILD_TESTS=OFF",
+                  "python_host": "python3 -m build (wheel + sdist)",
+              },
+              "artifacts": artifacts,
+          }
+          prov_path = dist / f"clio-{tag}-provenance.json"
+          prov_path.write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8")
+
+          # Recompute SHA256SUMS.txt covering all release artifacts including provenance JSON.
+          lines = []
+          for p in sorted(dist.iterdir()):
+              if p.name == "SHA256SUMS.txt" or not p.is_file():
+                  continue
+              h = hashlib.sha256(p.read_bytes()).hexdigest()
+              lines.append(f"{h}  {p.name}")
+          (dist / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.whl
+            dist/clio-*-provenance.json
+            dist/SHA256SUMS.txt
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
@@ -174,7 +263,8 @@ jobs:
             echo "- \`clio-${TAG}-arm-cortex-m4.tar.gz\` — ARM Cortex-M4 static libraries (\`MinSizeRel\`, verified zero-alloc), public headers, and CMake config"
             echo "- \`clio-${TAG}-linux-aarch64.tar.gz\` — Linux aarch64 static libraries, public headers, and CMake config"
             echo "- \`clio_tools-*.whl\` / \`clio_tools-*.tar.gz\` — Host Python tools package"
-            echo "- \`SHA256SUMS.txt\` — SHA-256 checksums for all release artifacts"
+            echo "- \`clio-${TAG}-provenance.json\` — Machine-readable build provenance manifest (commit, CI run, toolchains, artifact checksums)"
+            echo "- \`SHA256SUMS.txt\` — SHA-256 checksums for all release artifacts (verified with GitHub build provenance attestations)"
             echo ""
             if [[ -f build/release-pkg/footprint-arm-cortex-m4.md ]]; then
               echo "## Static Footprint (ARM Cortex-M4, \`MinSizeRel\`)"
