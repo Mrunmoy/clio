@@ -10,10 +10,12 @@
 
 #include <gtest/gtest.h>
 #include <sys/mman.h>
+#include <sys/select.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -471,5 +473,84 @@ TEST(CrashPosix, NestedFaultDuringOpenSnapshotTlvPreservesNestedTlv)
     EXPECT_NE(np.h.flags & flag::nested, 0);
     EXPECT_EQ(np.nested_count, 1);
     EXPECT_EQ(np.snap_count, 0);
+    munmap(shared, k_retained);
+}
+
+TEST(CrashPosix, BoundedWaitTerminatesWithSignalWithoutCorruptingStalledOwner)
+{
+    void* shared =
+        mmap(nullptr, k_retained, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    ASSERT_NE(shared, MAP_FAILED);
+    const auto t0 = std::chrono::steady_clock::now();
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        static emergency_store store;
+        store_config sc;
+        sc.retained = {static_cast<std::uint8_t*>(shared), k_retained};
+        sc.cores = 1;
+        sc.slots_per_core = 2;
+        if (store.attach(sc) != status::ok)
+        {
+            _exit(90);
+        }
+        static std::atomic<bool> owner_stalled{false};
+        static capture_config cfg;
+        cfg.store = &store;
+        cfg.on_crash = [](void*, const crash_event&) noexcept -> bool
+        {
+            owner_stalled.store(true, std::memory_order_release);
+            // Hold the core slot past the 500 ms bounded wait budget to simulate a wedged
+            // handler/sink; the contending thread must time out and terminate the process.
+            for (int i = 0; i < 60; ++i)
+            {
+                const struct timespec pause = {0, 50000000L}; // 50 ms
+                (void)::pselect(0, nullptr, nullptr, nullptr, &pause, nullptr);
+            }
+            return true;
+        };
+        install(&cfg);
+        if (posix::install_handlers(nullptr, 0) != status::ok)
+        {
+            _exit(91);
+        }
+        std::thread t1([] { raise(SIGTRAP); });
+        std::thread t2(
+            []
+            {
+                while (!owner_stalled.load(std::memory_order_acquire))
+                {
+                    std::this_thread::yield();
+                }
+                raise(SIGABRT);
+            });
+        t1.join();
+        t2.join();
+        posix::uninstall_handlers();
+        _exit(97); // must not be reached: t2 must terminate with SIGABRT on timeout
+    }
+    int st = 0;
+    ASSERT_EQ(waitpid(pid, &st, 0), pid);
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+            .count();
+    ASSERT_TRUE(WIFSIGNALED(st));
+    EXPECT_EQ(WTERMSIG(st), SIGABRT);
+    EXPECT_GE(elapsed_ms, 400);
+    EXPECT_LT(elapsed_ms, 5000);
+
+    emergency_store after;
+    store_config sc;
+    sc.retained = {static_cast<std::uint8_t*>(shared), k_retained};
+    sc.cores = 1;
+    sc.slots_per_core = 2;
+    boot_scan scan;
+    ASSERT_EQ(after.attach(sc, &scan), status::ok);
+    EXPECT_EQ(scan.captured, 1);
+    bytes_view rec;
+    ASSERT_EQ(after.read(0, rec), status::ok);
+    record_header h;
+    ASSERT_EQ(validate(rec, &h), status::ok);
+    EXPECT_EQ(h.flags & flag::nested, 0);
     munmap(shared, k_retained);
 }

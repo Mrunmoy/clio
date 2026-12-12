@@ -3,9 +3,9 @@
 
 #include "clio/crash/posix.hpp"
 
+#include <sys/select.h>
 #include <unistd.h>
 
-#include <sched.h>
 #include <time.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
@@ -27,10 +27,12 @@ constexpr std::size_t k_signal_count = sizeof k_signals / sizeof k_signals[0];
 struct sigaction s_previous[k_signal_count];
 bool s_installed = false;
 
+static_assert(std::atomic<std::uintptr_t>::is_always_lock_free,
+              "POSIX signal slot guard requires lock-free uintptr_t atomics");
+
 struct slot_guard
 {
     std::atomic<std::uintptr_t> owner{0};
-    std::atomic<std::uint32_t> depth{0};
 };
 slot_guard s_slot_guards[emergency_store::k_max_cores];
 
@@ -46,15 +48,16 @@ std::uintptr_t current_thread_token() noexcept
     return static_cast<std::uintptr_t>(::getpid());
 }
 
-std::uint64_t monotonic_ns() noexcept
+bool monotonic_ns(std::uint64_t& out) noexcept
 {
     struct timespec ts = {};
-    if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0)
     {
-        return 0;
+        return false;
     }
-    return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL +
-           static_cast<std::uint64_t>(ts.tv_nsec);
+    out = static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL +
+          static_cast<std::uint64_t>(ts.tv_nsec);
+    return true;
 }
 
 void on_signal(int sig, siginfo_t* info, void* uc)
@@ -70,6 +73,8 @@ void on_signal(int sig, siginfo_t* info, void* uc)
     r.frame = uc;
 
     bool resume = false;
+    bool acquired_slot = false;
+    slot_guard* acquired_guard = nullptr;
     if (r.core < emergency_store::k_max_cores)
     {
         const std::uintptr_t me = current_thread_token();
@@ -77,43 +82,44 @@ void on_signal(int sig, siginfo_t* info, void* uc)
         bool have_slot = false;
         // Serialize concurrent crashes from different threads onto the same core slot while
         // allowing same-thread nested signals to re-enter handle_fault() as depth 1.
-        // Use a real wall-clock budget (500 ms) with async-signal-safe clock_gettime() and
-        // nanosleep() so contention or sanitizer overhead on the owning thread cannot exhaust a
-        // pure sched_yield() spin count in sub-millisecond time.
+        // Only POSIX async-signal-safe primitives (clock_gettime, pselect, lock-free atomics)
+        // are used. Waiting is bounded by both a 500 ms monotonic wall-clock budget and a hard
+        // iteration cap. Because same-thread nested signals unwind strictly LIFO, only the
+        // outermost frame that transitioned owner 0 -> me releases owner on exit.
         constexpr std::uint64_t k_wait_budget_ns = 500000000ULL;
-        const std::uint64_t start_ns = monotonic_ns();
-        for (unsigned attempt = 0; attempt < 5000U; ++attempt)
+        constexpr unsigned k_max_attempts = 5000U;
+        std::uint64_t start_ns = 0;
+        const bool have_clock = monotonic_ns(start_ns);
+        for (unsigned attempt = 0; attempt < k_max_attempts; ++attempt)
         {
             std::uintptr_t expected = 0;
             if (g.owner.compare_exchange_strong(expected, me, std::memory_order_acq_rel,
-                                                std::memory_order_acquire) ||
-                expected == me)
+                                                std::memory_order_acquire))
+            {
+                have_slot = true;
+                acquired_slot = true;
+                acquired_guard = &g;
+                break;
+            }
+            if (expected == me)
             {
                 have_slot = true;
                 break;
             }
-            if (attempt < 64U)
+            if (have_clock)
             {
-                ::sched_yield();
-            }
-            else
-            {
-                if (start_ns != 0U && (monotonic_ns() - start_ns) >= k_wait_budget_ns)
+                std::uint64_t now_ns = 0;
+                if (!monotonic_ns(now_ns) || (now_ns - start_ns) >= k_wait_budget_ns)
                 {
                     break;
                 }
-                const struct timespec pause = {0, 100000L}; // 100 us (async-signal-safe)
-                (void)::nanosleep(&pause, nullptr);
             }
+            const struct timespec pause = {0, attempt < 64U ? 10000L : 100000L}; // 10 us / 100 us
+            (void)::pselect(0, nullptr, nullptr, nullptr, &pause, nullptr);
         }
         if (have_slot)
         {
-            g.depth.fetch_add(1U, std::memory_order_relaxed);
             resume = handle_fault(r);
-            if (g.depth.fetch_sub(1U, std::memory_order_acq_rel) == 1U)
-            {
-                g.owner.store(0, std::memory_order_release);
-            }
         }
     }
 
@@ -124,6 +130,10 @@ void on_signal(int sig, siginfo_t* info, void* uc)
         sigemptyset(&dfl.sa_mask);
         sigaction(sig, &dfl, nullptr);
         raise(sig);
+    }
+    if (acquired_slot && acquired_guard != nullptr)
+    {
+        acquired_guard->owner.store(0, std::memory_order_release);
     }
     errno = saved_errno;
 }
