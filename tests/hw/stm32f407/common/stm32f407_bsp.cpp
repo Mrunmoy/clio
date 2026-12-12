@@ -10,8 +10,8 @@
 
 extern "C"
 {
-extern std::uint32_t _estack;
-extern std::uint32_t _sstack_limit;
+    extern std::uint32_t _estack;
+    extern std::uint32_t _sstack_limit;
 }
 
 namespace clio::hw::f407
@@ -194,9 +194,9 @@ void usart1_init(std::uint32_t baud) noexcept
 
     // Disable USART1 while configuring.
     reg32(k_usart1_base + 0x0CU) = 0U;
-    reg32(k_usart1_base + 0x08U) = (k_apb2_hz + (baud / 2U)) / baud; // BRR (OVER8=0)
-    reg32(k_usart1_base + 0x10U) = 0U;                               // CR2
-    reg32(k_usart1_base + 0x14U) = 0U;                               // CR3
+    reg32(k_usart1_base + 0x08U) = (k_apb2_hz + (baud / 2U)) / baud;      // BRR (OVER8=0)
+    reg32(k_usart1_base + 0x10U) = 0U;                                    // CR2
+    reg32(k_usart1_base + 0x14U) = 0U;                                    // CR3
     reg32(k_usart1_base + 0x0CU) = (1U << 13U) | (1U << 3U) | (1U << 2U); // UE | TE | RE
 }
 
@@ -280,61 +280,60 @@ void usart1_printf(const char* fmt, ...) noexcept
         }
         switch (*p)
         {
-        case '%':
-            push_ch('%');
-            break;
-        case 'c':
-            push_ch(static_cast<char>(va_arg(args, int)));
-            break;
-        case 's': {
-            const char* s = va_arg(args, const char*);
-            if (s == nullptr)
+            case '%': push_ch('%'); break;
+            case 'c': push_ch(static_cast<char>(va_arg(args, int))); break;
+            case 's':
             {
-                s = "(null)";
+                const char* s = va_arg(args, const char*);
+                if (s == nullptr)
+                {
+                    s = "(null)";
+                }
+                while (*s != '\0')
+                {
+                    push_ch(*s++);
+                }
+                break;
             }
-            while (*s != '\0')
+            case 'd':
+            case 'i':
             {
-                push_ch(*s++);
+                std::int64_t v = 0;
+                if (longs >= 2)
+                    v = va_arg(args, long long);
+                else if (longs == 1)
+                    v = va_arg(args, long);
+                else
+                    v = va_arg(args, int);
+                if (v < 0)
+                {
+                    push_ch('-');
+                    push_uint(static_cast<std::uint64_t>(-(v + 1)) + 1U, 10U);
+                }
+                else
+                {
+                    push_uint(static_cast<std::uint64_t>(v), 10U);
+                }
+                break;
             }
-            break;
-        }
-        case 'd':
-        case 'i': {
-            std::int64_t v = 0;
-            if (longs >= 2)
-                v = va_arg(args, long long);
-            else if (longs == 1)
-                v = va_arg(args, long);
-            else
-                v = va_arg(args, int);
-            if (v < 0)
+            case 'u':
+            case 'x':
             {
-                push_ch('-');
-                push_uint(static_cast<std::uint64_t>(-(v + 1)) + 1U, 10U);
+                const unsigned base = (*p == 'x') ? 16U : 10U;
+                std::uint64_t v = 0U;
+                if (longs >= 2)
+                    v = va_arg(args, unsigned long long);
+                else if (longs == 1)
+                    v = va_arg(args, unsigned long);
+                else
+                    v = va_arg(args, unsigned int);
+                push_uint(v, base);
+                break;
             }
-            else
-            {
-                push_uint(static_cast<std::uint64_t>(v), 10U);
-            }
-            break;
-        }
-        case 'u':
-        case 'x': {
-            const unsigned base = (*p == 'x') ? 16U : 10U;
-            std::uint64_t v = 0U;
-            if (longs >= 2)
-                v = va_arg(args, unsigned long long);
-            else if (longs == 1)
-                v = va_arg(args, unsigned long);
-            else
-                v = va_arg(args, unsigned int);
-            push_uint(v, base);
-            break;
-        }
-        default:
-            push_ch('%');
-            push_ch(*p);
-            break;
+            default:
+                push_ch('%');
+                push_ch(*p);
+                break;
         }
     }
     va_end(args);
@@ -347,7 +346,7 @@ void usart1_printf(const char* fmt, ...) noexcept
 
 void usart1_dma_init(std::uint8_t nvic_prio) noexcept
 {
-    reg32(k_rcc_base + 0x30U) |= (1U << 22U); // RCC_AHB1ENR.DMA2EN
+    reg32(k_rcc_base + 0x30U) |= (1U << 22U);   // RCC_AHB1ENR.DMA2EN
     reg32(k_usart1_base + 0x14U) |= (1U << 7U); // USART_CR3.DMAT
 
     // Disable Stream 7 before setup.
@@ -420,19 +419,19 @@ void usart1_dma_wait_idle() noexcept
 void tim2_start(std::uint32_t hz, std::uint8_t nvic_prio, timer_cb_t cb) noexcept
 {
     g_tim2_cb = cb;
-    reg32(k_rcc_base + 0x40U) |= (1U << 0U); // RCC_APB1ENR.TIM2EN
-    reg32(k_tim2_base + 0x00U) = 0U;         // CR1 = 0
+    reg32(k_rcc_base + 0x40U) |= (1U << 0U);                      // RCC_APB1ENR.TIM2EN
+    reg32(k_tim2_base + 0x00U) = 0U;                              // CR1 = 0
     reg32(k_tim2_base + 0x28U) = (k_apb1_tim_hz / 1000000U) - 1U; // 1 MHz tick
     const std::uint32_t arr = (hz > 0U && hz <= 1000000U) ? ((1000000U / hz) - 1U) : 999U;
     reg32(k_tim2_base + 0x2CU) = arr;
-    reg32(k_tim2_base + 0x24U) = 0U;        // CNT = 0
-    reg32(k_tim2_base + 0x14U) = 1U;        // EGR.UG
-    reg32(k_tim2_base + 0x10U) = 0U;        // SR = 0
-    reg32(k_tim2_base + 0x0CU) = 1U;        // DIER.UIE
+    reg32(k_tim2_base + 0x24U) = 0U; // CNT = 0
+    reg32(k_tim2_base + 0x14U) = 1U; // EGR.UG
+    reg32(k_tim2_base + 0x10U) = 0U; // SR = 0
+    reg32(k_tim2_base + 0x0CU) = 1U; // DIER.UIE
 
     nvic_set_priority(k_irq_tim2, nvic_prio);
     nvic_enable_irq(k_irq_tim2);
-    reg32(k_tim2_base + 0x00U) = 1U;        // CR1.CEN
+    reg32(k_tim2_base + 0x00U) = 1U; // CR1.CEN
 }
 
 void tim2_stop() noexcept
@@ -494,49 +493,49 @@ std::uint32_t stack_total_bytes() noexcept
 extern "C"
 {
 
-void TIM2_IRQHandler()
-{
-    volatile std::uint32_t& sr = *reinterpret_cast<volatile std::uint32_t*>(0x40000010U);
-    if ((sr & 1U) != 0U)
+    void TIM2_IRQHandler()
     {
-        sr = 0U;
-        if (clio::hw::f407::g_tim2_cb != nullptr)
+        volatile std::uint32_t& sr = *reinterpret_cast<volatile std::uint32_t*>(0x40000010U);
+        if ((sr & 1U) != 0U)
         {
-            clio::hw::f407::g_tim2_cb();
+            sr = 0U;
+            if (clio::hw::f407::g_tim2_cb != nullptr)
+            {
+                clio::hw::f407::g_tim2_cb();
+            }
         }
     }
-}
 
-void TIM3_IRQHandler()
-{
-    volatile std::uint32_t& sr = *reinterpret_cast<volatile std::uint32_t*>(0x40000410U);
-    if ((sr & 1U) != 0U)
+    void TIM3_IRQHandler()
     {
-        sr = 0U;
-        if (clio::hw::f407::g_tim3_cb != nullptr)
+        volatile std::uint32_t& sr = *reinterpret_cast<volatile std::uint32_t*>(0x40000410U);
+        if ((sr & 1U) != 0U)
         {
-            clio::hw::f407::g_tim3_cb();
+            sr = 0U;
+            if (clio::hw::f407::g_tim3_cb != nullptr)
+            {
+                clio::hw::f407::g_tim3_cb();
+            }
         }
     }
-}
 
-void DMA2_Stream7_IRQHandler()
-{
-    volatile std::uint32_t& hisr = *reinterpret_cast<volatile std::uint32_t*>(0x40026404U);
-    volatile std::uint32_t& hifcr = *reinterpret_cast<volatile std::uint32_t*>(0x4002640CU);
-    if ((hisr & (1U << 27U)) != 0U) // TCIF7
+    void DMA2_Stream7_IRQHandler()
     {
-        hifcr = (0x3DU << 22U);
-        clio::hw::f407::g_dma_busy.store(false, std::memory_order_release);
-        if (clio::hw::f407::g_dma_tc_cb != nullptr)
+        volatile std::uint32_t& hisr = *reinterpret_cast<volatile std::uint32_t*>(0x40026404U);
+        volatile std::uint32_t& hifcr = *reinterpret_cast<volatile std::uint32_t*>(0x4002640CU);
+        if ((hisr & (1U << 27U)) != 0U) // TCIF7
         {
-            clio::hw::f407::g_dma_tc_cb(clio::hw::f407::g_dma_tc_ctx);
+            hifcr = (0x3DU << 22U);
+            clio::hw::f407::g_dma_busy.store(false, std::memory_order_release);
+            if (clio::hw::f407::g_dma_tc_cb != nullptr)
+            {
+                clio::hw::f407::g_dma_tc_cb(clio::hw::f407::g_dma_tc_ctx);
+            }
+        }
+        else
+        {
+            hifcr = (0x3DU << 22U);
         }
     }
-    else
-    {
-        hifcr = (0x3DU << 22U);
-    }
-}
 
 } // extern "C"

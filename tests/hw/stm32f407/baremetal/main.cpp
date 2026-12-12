@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
-#include "stm32f407_bsp.hpp"
-
 #include "clio/buffer/ring.hpp"
 #include "clio/core/wire.hpp"
 #include "clio/log/logger.hpp"
 #include "clio/sinks/stream_sink.hpp"
+#include "stm32f407_bsp.hpp"
 
 #include <atomic>
 #include <cinttypes>
@@ -553,15 +552,15 @@ void run_perf_benchmarks() noexcept
     const std::uint32_t cs_avg = static_cast<std::uint32_t>(cs_sum / 1000U);
     const std::uint32_t ov_avg = static_cast<std::uint32_t>(ov_sum / 500U);
 
-    usart1_printf(
-        "CLIO_HW_PERF clio_min_cyc=%" PRIu32 " clio_avg_cyc=%" PRIu32 " clio_max_cyc=%" PRIu32
-        " clio_avg_ns=%" PRIu64 " native_min_cyc=%" PRIu32 " native_avg_cyc=%" PRIu32
-        " native_max_cyc=%" PRIu32 " native_avg_ns=%" PRIu64 " cs_min_cyc=%" PRIu32
-        " cs_avg_cyc=%" PRIu32 " cs_max_cyc=%" PRIu32 " cs_avg_ns=%" PRIu64 " overload_avg_cyc=%"
-        PRIu32 " overload_max_cyc=%" PRIu32 " sustained_rps=%" PRIu64 "\n",
-        clio_min, clio_avg, clio_max, cycles_to_ns(clio_avg), nat_min, nat_avg, nat_max,
-        cycles_to_ns(nat_avg), cs_min, cs_avg, cs_max, cycles_to_ns(cs_avg), ov_avg, ov_max,
-        tp_rps);
+    usart1_printf("CLIO_HW_PERF clio_min_cyc=%" PRIu32 " clio_avg_cyc=%" PRIu32
+                  " clio_max_cyc=%" PRIu32 " clio_avg_ns=%" PRIu64 " native_min_cyc=%" PRIu32
+                  " native_avg_cyc=%" PRIu32 " native_max_cyc=%" PRIu32 " native_avg_ns=%" PRIu64
+                  " cs_min_cyc=%" PRIu32 " cs_avg_cyc=%" PRIu32 " cs_max_cyc=%" PRIu32
+                  " cs_avg_ns=%" PRIu64 " overload_avg_cyc=%" PRIu32 " overload_max_cyc=%" PRIu32
+                  " sustained_rps=%" PRIu64 "\n",
+                  clio_min, clio_avg, clio_max, cycles_to_ns(clio_avg), nat_min, nat_avg, nat_max,
+                  cycles_to_ns(nat_avg), cs_min, cs_avg, cs_max, cycles_to_ns(cs_avg), ov_avg,
+                  ov_max, tp_rps);
 }
 
 void run_qualification_suite() noexcept
@@ -957,8 +956,9 @@ void run_endurance_campaign() noexcept
             drain_ring(drain, false);
 
             usart1_puts("CLIO_BIN_BEGIN\n");
-            // Exercise DMA transport stall: stage 8 records while transport is stalled (non-blocking),
-            // then unstall + notify_writable() and emit 8 more records to verify clean recovery.
+            // Exercise DMA transport stall: stage 8 records while transport is stalled
+            // (non-blocking), then unstall + notify_writable() and emit 8 more records to verify
+            // clean recovery.
             g_dma_ctx.stalled.store(true, std::memory_order_release);
             for (std::uint32_t i = 0U; i < 8U; ++i)
             {
@@ -1046,9 +1046,9 @@ void run_endurance_campaign() noexcept
 
     usart1_printf("CLIO_ENDURANCE_DONE elapsed_s=%" PRIu64 " cycles=%" PRIu64 " attempted=%" PRIu64
                   " accepted=%" PRIu64 " delivered=%" PRIu64 " dropped=%" PRIu64
-                  " unexpected_drops=%" PRIu64 " aborted=%" PRIu64 " tim2=%" PRIu32
-                  " tim3=%" PRIu32 " nested_isr=%" PRIu32 " hp_att=%" PRIu64 " hp_del=%" PRIu64
-                  " dma_bytes=%" PRIu64 " bin_frames=%" PRIu64 " stack_hw=%" PRIu32
+                  " unexpected_drops=%" PRIu64 " aborted=%" PRIu64 " tim2=%" PRIu32 " tim3=%" PRIu32
+                  " nested_isr=%" PRIu32 " hp_att=%" PRIu64 " hp_del=%" PRIu64 " dma_bytes=%" PRIu64
+                  " bin_frames=%" PRIu64 " stack_hw=%" PRIu32
                   " sentinels_ok=%d corrupt=%d failures=%" PRIu64 "\n",
                   final_s, cycles, tot_att, tot_acc, drain.delivered, tot_drp, unexpected_drops,
                   aborts_verified, g_tim2_count.load(std::memory_order_relaxed),

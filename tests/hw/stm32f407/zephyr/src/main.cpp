@@ -858,7 +858,8 @@ int main()
         std::size_t p3_drained = g_dispatcher.drain(4U);
         flush_stream_sink();
 
-        // Enable timer ISR during Phase 3 at 100 Hz (< 115200 baud wire rate) so binary frames include real ISR records without UART backpressure drops.
+        // Enable timer ISR during Phase 3 at 100 Hz (< 115200 baud wire rate) so binary frames
+        // include real ISR records without UART backpressure drops.
         g_isr_phase3_active.store(true, std::memory_order_release);
         k_timer_start(&g_isr_timer, K_MSEC(10), K_MSEC(10));
 
